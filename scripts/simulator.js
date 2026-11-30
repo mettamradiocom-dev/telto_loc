@@ -85,6 +85,7 @@ function answer(cmd) {
   if (c === 'getver') return 'Code Ver:03.27.07 Device IMEI:' + opt.imei + ' Device ID:000000 Modem App Ver:simulateur';
   if (c === 'getinfo') return `INI:${new Date().toISOString()} RST:0 ERR:0 SR:0 BR:0 CF:0 FG:0 FL:0 TU:0/0 UT:0 SMS:0 NOGPS:0:0 GPS:3 SAT:10 RS:3 RF:0 SF:0 MD:0`;
   if (c === 'getstatus') return 'Data Link: 1 GPRS: 1 Phone: 0 SIM: 0 OP: 20801 Signal: 4 NewSMS: 0 Roaming: 0 SMSFull: 0 LAC: 1 Cell ID: 1 NetType: 1 FwUpd:-';
+  if (c === 'getrecord') return 'Record sent';
   if (c.startsWith('setdigout')) return `DOUT1:${c.split(' ')[1] === '1' ? 'ON' : 'OFF'} Timeout:INFINITY`;
   return `Simulateur : commande « ${cmd} » reçue`;
 }
@@ -131,6 +132,7 @@ if (opt.transport === 'tcp') {
           const cmd = frame.packet.messages[0].text;
           console.log(`[sim] commande reçue : ${cmd}`);
           sock.write(codec.wrapTcp(codec.buildCodec12Body(answer(cmd), 0x06)));
+          if (cmd.trim().toLowerCase() === 'getrecord') send(); // envoi immédiat d'une position
         }
       } else {
         console.log(`[sim] ack : ${buf.readUInt32BE(0)} enregistrement(s)`);
@@ -160,6 +162,7 @@ if (opt.transport === 'tcp') {
         const cmd = p.packet.messages[0].text;
         console.log(`[sim] commande reçue : ${cmd}`);
         sock.send(codec.wrapUdp(codec.buildCodec12Body(answer(cmd), 0x06), opt.imei, p.packetId, p.avlPacketId), opt.port, opt.host);
+        if (cmd.trim().toLowerCase() === 'getrecord') send();
       }
     } catch (e) {
       console.error(`[sim] datagramme illisible : ${e.message}`);

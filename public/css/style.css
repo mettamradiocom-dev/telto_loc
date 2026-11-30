@@ -177,6 +177,9 @@ tr.flash td { animation: flash 1.5s ease-out; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { font: inherit; font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); cursor: pointer; }
 .chip:hover { border-color: var(--primary); }
+.repeat-box { border: 1px dashed var(--border); border-radius: 8px; padding: 10px; margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px; }
+.repeat-box select { width: auto; flex: 1; }
+.repeat-box.running { border-style: solid; border-color: var(--primary); }
 .command-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .command-list li { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
 .command-list .cmd { display: flex; justify-content: space-between; gap: 8px; align-items: center; }

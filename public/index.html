@@ -101,6 +101,22 @@
             <div class="chips" id="command-presets"></div>
             <p class="muted small" id="command-hint"></p>
           </form>
+          <div class="repeat-box" id="repeat-box" data-role="operator">
+            <label class="inline"><input type="checkbox" id="repeat-on"> Répéter automatiquement</label>
+            <div class="row">
+              <select id="repeat-cmd" aria-label="Commande répétée">
+                <option value="getrecord">getrecord (position sur la carte)</option>
+                <option value="getgps">getgps (réponse texte)</option>
+              </select>
+              <select id="repeat-every" aria-label="Intervalle">
+                <option value="30">30 s</option>
+                <option value="60" selected>1 min</option>
+                <option value="120">2 min</option>
+                <option value="300">5 min</option>
+              </select>
+            </div>
+            <p class="muted small" id="repeat-status">Envoie la commande à intervalle régulier tant que cette page reste ouverte.</p>
+          </div>
           <ul id="command-list" class="command-list"></ul>
         </div>
       </aside>

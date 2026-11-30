@@ -285,6 +285,7 @@
   /* ------------------------------------------------------------ */
 
   function selectDevice(id) {
+    if (repeat.deviceId && repeat.deviceId !== id) stopRepeat();
     if (location.hash !== '#/carte' && location.hash !== '') location.hash = '#/carte';
     state.selectedId = id;
     clearHistory();
@@ -300,6 +301,7 @@
   }
 
   function closeDetail() {
+    stopRepeat();
     state.selectedId = null;
     clearHistory();
     $('#detail').classList.add('hidden');
@@ -496,6 +498,73 @@
     $('#command-form').command.value = b.dataset.cmd;
     $('#command-form').command.focus();
   }));
+
+  /* ------------------------------------------------------------ */
+  /* Envoi répété d'une commande (test d'actualisation)            */
+  /* ------------------------------------------------------------ */
+
+  const repeat = { timer: null, tick: null, deviceId: null, next: 0, sent: 0, skipped: 0, lastId: null };
+
+  function stopRepeat() {
+    clearTimeout(repeat.timer);
+    clearInterval(repeat.tick);
+    repeat.timer = repeat.tick = null;
+    repeat.deviceId = null;
+    $('#repeat-on').checked = false;
+    $('#repeat-box').classList.remove('running');
+    $('#repeat-status').textContent = 'Envoie la commande à intervalle régulier tant que cette page reste ouverte.';
+  }
+
+  function repeatStatus() {
+    if (!repeat.timer) return;
+    const s = Math.max(0, Math.round((repeat.next - Date.now()) / 1000));
+    const d = state.devices.get(repeat.deviceId);
+    $('#repeat-status').textContent = `${repeat.sent} envoi(s)${repeat.skipped ? `, ${repeat.skipped} sauté(s) (commande précédente sans réponse)` : ''}`
+      + ` · prochain dans ${s} s${d && !d.connected ? ' · ⚠ boîtier non connecté : les commandes attendront sa connexion' : ''}`;
+  }
+
+  async function repeatSend() {
+    const id = repeat.deviceId;
+    if (!id || id !== state.selectedId) return stopRepeat();
+    // Pas d'empilement : on attend que la commande précédente ait abouti
+    const previous = state.commands.find((c) => c.id === repeat.lastId);
+    if (previous && ['pending', 'sent'].includes(previous.status)) {
+      repeat.skipped++;
+    } else {
+      try {
+        const c = await api(`/devices/${id}/commands`, { method: 'POST', body: { command: $('#repeat-cmd').value } });
+        repeat.lastId = c.id;
+        repeat.sent++;
+      } catch (err) {
+        toast(err.message, 'error');
+        return stopRepeat();
+      }
+    }
+    if (repeat.deviceId !== id) return;
+    const every = Number($('#repeat-every').value) * 1000;
+    repeat.next = Date.now() + every;
+    repeat.timer = setTimeout(repeatSend, every);
+    repeatStatus();
+  }
+
+  $('#repeat-on').addEventListener('change', (e) => {
+    if (!e.target.checked) return stopRepeat();
+    if (!state.selectedId) return stopRepeat();
+    repeat.deviceId = state.selectedId;
+    repeat.sent = repeat.skipped = 0;
+    repeat.lastId = null;
+    repeat.timer = setTimeout(() => {}, 0);
+    $('#repeat-box').classList.add('running');
+    repeat.tick = setInterval(repeatStatus, 1000);
+    repeatSend();
+  });
+  // Changement de commande ou d'intervalle : relance immédiate avec les nouveaux réglages
+  ['#repeat-cmd', '#repeat-every'].forEach((sel) => $(sel).addEventListener('change', () => {
+    if (!repeat.timer) return;
+    clearTimeout(repeat.timer);
+    repeatSend();
+  }));
+  window.addEventListener('beforeunload', stopRepeat);
 
   async function loadCommands() {
     const id = state.selectedId;
