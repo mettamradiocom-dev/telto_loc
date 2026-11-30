@@ -144,9 +144,61 @@ test('chaîne complète : API, TCP, UDP, Codec 12, rejets', async (t) => {
   const [rej2] = await once(unk, 'data');
   assert.equal(rej2[0], 0x00);
   unk.destroy();
-  const unknown = (await call('/unknown-devices')).data;
-  assert.ok(unknown.find((u) => u.imei === '111111111111111' && u.reason === 'IMEI non enregistré'));
-  assert.ok(unknown.find((u) => u.imei === '352093086403655' && /TCP refusé/.test(u.reason)));
+
+  // --- Connexions sans IMEI : vide (x2, regroupées), TLS, HTTP ---
+  const rawTcp = async (data) => {
+    const s = net.connect(tcpPort, '127.0.0.1');
+    const closed = once(s, 'close'); // le serveur peut fermer en premier
+    s.on('error', () => {});
+    await once(s, 'connect');
+    if (data) s.write(data);
+    await sleep(50);
+    s.end();
+    await closed;
+  };
+  await rawTcp(null);
+  await rawTcp(null);
+  await rawTcp(Buffer.from('16030100a5010000a10303', 'hex'));
+  await rawTcp('GET / HTTP/1.1\r\nHost: x\r\n\r\n');
+
+  // --- Datagramme UDP invalide ---
+  const junk = dgram.createSocket('udp4');
+  junk.send(Buffer.from('hello'), udpPort, '127.0.0.1');
+  await sleep(100);
+  junk.close();
+
+  const failures = await waitFor(async () => {
+    const r = (await call('/connection-failures?hours=0')).data;
+    return r.items.length >= 6 ? r : null;
+  });
+  const byKind = (k) => failures.items.filter((f) => f.kind === k);
+  assert.equal(byKind('empty').length, 1, 'connexions vides regroupées sur une ligne');
+  assert.equal(byKind('empty')[0].attempts, 2);
+  assert.equal(byKind('tls').length, 1);
+  assert.match(byKind('tls')[0].sample, /^16 03 01/);
+  assert.match(byKind('http')[0].message, /GET \/ HTTP\/1\.1/);
+  assert.equal(byKind('udp_invalid').length, 1);
+  assert.ok(byKind('unknown_imei').find((f) => f.imei === '111111111111111'));
+  assert.ok(byKind('transport_mismatch').find((f) => f.imei === '352093086403655' && /TCP refusé/.test(f.message)));
+  assert.equal(failures.summary.find((x) => x.kind === 'empty').attempts, 2);
+
+  // Filtre par type
+  const onlyTls = (await call('/connection-failures?hours=0&kind=tls')).data;
+  assert.deepEqual(onlyTls.items.map((f) => f.kind), ['tls']);
+  assert.equal((await call('/connection-failures?kind=nimporte')).status, 400);
+
+  // Lecteur : pas d'accès au journal
+  const vf = await fetch(`${base}/connection-failures`, { headers: { Cookie: viewerCookie } });
+  assert.equal(vf.status, 403);
+
+  // Enregistrer l'IMEI inconnu retire son refus du journal
+  await call('/devices', 'POST', { name: 'Nouveau', imei: '111111111111111' });
+  const afterAdd = (await call('/connection-failures?hours=0&kind=unknown_imei')).data;
+  assert.equal(afterAdd.items.find((f) => f.imei === '111111111111111'), undefined);
+
+  // Suppression d'une entrée puis effacement par type
+  assert.equal((await call(`/connection-failures/${byKind('http')[0].id}`, 'DELETE')).status, 200);
+  assert.equal((await call('/connection-failures?kind=empty', 'DELETE')).data.deleted, 1);
 
   // --- UDP Codec 8 (exemple officiel) + commande ---
   await call(`/devices/${udpDev.data.id}/commands`, 'POST', { command: 'getver' });

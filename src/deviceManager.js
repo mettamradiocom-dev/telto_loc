@@ -3,6 +3,7 @@
 const { EventEmitter } = require('node:events');
 const { transaction } = require('./db');
 const { describeIo } = require('./teltonika/ioElements');
+const { FailureLog } = require('./failureLog');
 
 /**
  * Cœur métier : authentification des boîtiers, stockage des positions,
@@ -16,15 +17,12 @@ class DeviceManager extends EventEmitter {
     this.log = logger;
     /** imei -> { transport, ip, send(text): boolean, since } */
     this.links = new Map();
+    this.failures = new FailureLog(db, logger);
 
     this.stmt = {
       byImei: db.prepare('SELECT * FROM devices WHERE imei = ?'),
       byId: db.prepare('SELECT * FROM devices WHERE id = ?'),
       all: db.prepare('SELECT * FROM devices ORDER BY name COLLATE NOCASE'),
-      upsertUnknown: db.prepare(`INSERT INTO unknown_devices (imei, transport, reason, ip, first_seen, last_seen)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(imei) DO UPDATE SET transport = excluded.transport, reason = excluded.reason,
-          ip = excluded.ip, last_seen = excluded.last_seen, attempts = attempts + 1`),
       insertPos: db.prepare(`INSERT INTO positions (device_id, ts, received_at, lat, lng, altitude, angle,
         satellites, speed, valid, priority, event_io, generation_type, codec, transport, io)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
@@ -52,24 +50,40 @@ class DeviceManager extends EventEmitter {
 
   /**
    * Vérifie qu'un IMEI est autorisé à émettre sur ce transport.
-   * Retourne { device } ou { error }.
+   * peer = { address, port }. Retourne { device } ou { error }.
    */
-  authorize(imei, transport, ip) {
+  authorize(imei, transport, peer) {
     const device = this.stmt.byImei.get(imei);
+    let kind = null;
     let reason = null;
-    if (!device) reason = 'IMEI non enregistré';
-    else if (!device.enabled) reason = 'Matériel désactivé';
-    else if (device.transport !== transport) {
-      reason = `Protocole ${transport.toUpperCase()} refusé (configuré en ${device.transport.toUpperCase()})`;
+    if (!device) {
+      kind = 'unknown_imei';
+      reason = 'IMEI non enregistré';
+    } else if (!device.enabled) {
+      kind = 'disabled';
+      reason = `Matériel « ${device.name} » désactivé`;
+    } else if (device.transport !== transport) {
+      kind = 'transport_mismatch';
+      reason = `Protocole ${transport.toUpperCase()} refusé : « ${device.name} » est configuré en ${device.transport.toUpperCase()}`;
     }
     if (reason) {
-      const now = Date.now();
-      this.stmt.upsertUnknown.run(imei, transport, reason, ip, now, now);
-      this.log.warn(`[${transport}] ${imei} refusé : ${reason} (${ip})`);
-      this.emit('unknown', { imei, transport, reason, ip });
+      this.recordFailure({ transport, address: peer.address, port: peer.port, kind, imei, message: `refusé : ${reason}` });
       return { error: reason };
     }
     return { device };
+  }
+
+  /** Journalise une connexion échouée et prévient l'interface. */
+  recordFailure(entry) {
+    if (this.closed) return null;
+    try {
+      const row = this.failures.record(entry);
+      if (row) this.emit('failure', row);
+      return row;
+    } catch (e) {
+      this.log.error(`Journal des connexions : ${e.message}`);
+      return null;
+    }
   }
 
   /* ---------------- Liaisons (connexions) ---------------- */
@@ -206,6 +220,10 @@ class DeviceManager extends EventEmitter {
     this.closed = true;
     clearInterval(this.timer);
     this.links.clear();
+  }
+
+  purgeOldFailures() {
+    return this.failures.purge(this.config.failureRetentionDays);
   }
 
   purgeOldPositions() {

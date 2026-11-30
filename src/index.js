@@ -79,7 +79,7 @@ function start(cfg = config) {
   manager.on('device', (e) => broadcast({ type: 'device', ...e }));
   manager.on('deviceDeleted', (e) => broadcast({ type: 'deviceDeleted', ...e }));
   manager.on('command', (c) => broadcast({ type: 'command', command: c }));
-  manager.on('unknown', (u) => broadcast({ type: 'unknown', ...u }, 'operator'));
+  manager.on('failure', (f) => broadcast({ type: 'failure', failure: f }, 'operator'));
 
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
@@ -93,6 +93,10 @@ function start(cfg = config) {
   // Statut en ligne / hors ligne recalculé périodiquement
   const statusTimer = setInterval(() => broadcast({ type: 'snapshot', devices: manager.getAll() }), 60000);
   statusTimer.unref();
+
+  const purgeFailures = () => manager.purgeOldFailures();
+  purgeFailures();
+  setInterval(purgeFailures, 6 * 3600 * 1000).unref();
 
   if (cfg.retentionDays) {
     const purge = () => {

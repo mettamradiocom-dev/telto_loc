@@ -2,6 +2,7 @@
 
 const dgram = require('node:dgram');
 const codec = require('./codec');
+const { toHex } = require('../failureLog');
 
 /**
  * Serveur UDP Teltonika.
@@ -15,15 +16,19 @@ function startUdpServer(manager, { host, port }, log = console) {
 
   socket.on('message', (msg, rinfo) => {
     const ip = `${rinfo.address}:${rinfo.port}`;
+    const peer = { address: rinfo.address, port: rinfo.port };
     let parsed;
     try {
       parsed = codec.parseUdpPacket(msg);
     } catch (e) {
-      log.warn(`[udp] ${ip} : datagramme invalide (${e.message})`);
+      manager.recordFailure({
+        transport: 'udp', ...peer, kind: 'udp_invalid',
+        message: `${msg.length} octet(s) : ${e.message}`, sample: toHex(msg, 48),
+      });
       return;
     }
 
-    const auth = manager.authorize(parsed.imei, 'udp', ip);
+    const auth = manager.authorize(parsed.imei, 'udp', peer);
     if (auth.error) return; // pas d'accusé : le boîtier réessaiera
     const device = auth.device;
 

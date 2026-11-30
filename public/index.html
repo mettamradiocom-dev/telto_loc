@@ -27,6 +27,7 @@
       <nav id="nav">
         <a href="#/carte" data-view="map">Carte</a>
         <a href="#/materiels" data-view="devices" data-role="operator">Matériels</a>
+        <a href="#/connexions" data-view="failures" data-role="operator">Connexions <span id="failures-badge" class="nav-badge hidden"></span></a>
         <a href="#/utilisateurs" data-view="users" data-role="admin">Utilisateurs</a>
         <a href="#/parametres" data-view="settings">Paramètres</a>
       </nav>
@@ -117,12 +118,38 @@
           <tbody id="devices-table"></tbody>
         </table>
       </div>
-      <h2>Connexions refusées</h2>
-      <p class="muted small">Boîtiers ayant tenté de se connecter sans être enregistrés, désactivés ou avec un protocole différent de celui configuré.</p>
+      <p class="muted small">Un boîtier n'apparaît pas ? Consultez la page <a href="#/connexions">Connexions</a> : IMEI inconnus,
+        mauvais protocole et autres connexions échouées y sont listés.</p>
+    </section>
+
+    <!-- Vue connexions échouées -->
+    <section id="view-failures" class="view page hidden">
+      <div class="page-head">
+        <div>
+          <h1>Connexions échouées</h1>
+          <p class="muted small" style="margin:4px 0 0">Tout ce qui arrive sur les ports Teltonika sans aboutir. Les tentatives
+            identiques (même adresse, même cause) sont regroupées. Mise à jour en direct.</p>
+        </div>
+        <div class="row">
+          <select id="failures-hours" aria-label="Période">
+            <option value="1">Dernière heure</option>
+            <option value="24" selected>24 heures</option>
+            <option value="168">7 jours</option>
+            <option value="0">Tout</option>
+          </select>
+          <select id="failures-transport" aria-label="Transport">
+            <option value="">TCP et UDP</option>
+            <option value="tcp">TCP</option>
+            <option value="udp">UDP</option>
+          </select>
+          <button id="failures-clear" class="btn danger">Tout effacer</button>
+        </div>
+      </div>
+      <div id="failures-summary" class="summary-grid"></div>
       <div class="card">
-        <table class="table">
-          <thead><tr><th>IMEI</th><th>Transport</th><th>Motif</th><th>Adresse</th><th>Dernière tentative</th><th>Tentatives</th><th></th></tr></thead>
-          <tbody id="unknown-table"></tbody>
+        <table class="table failures-table">
+          <thead><tr><th>Dernière tentative</th><th>Type</th><th>Origine</th><th>IMEI</th><th>Détail</th><th>Tentatives</th><th></th></tr></thead>
+          <tbody id="failures-table"></tbody>
         </table>
       </div>
     </section>

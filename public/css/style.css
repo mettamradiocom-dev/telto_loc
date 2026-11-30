@@ -117,6 +117,26 @@ label.inline { flex-direction: row; align-items: center; gap: 8px; }
 .badge.off { color: var(--muted); }
 .badge.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
 
+/* Connexions échouées */
+.nav-badge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 999px; background: var(--danger); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+.summary-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.summary-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; cursor: pointer; text-align: left; font: inherit; color: var(--text); }
+.summary-card:hover { border-color: var(--primary); }
+.summary-card.active { border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 25%, transparent); }
+.summary-card .n { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.summary-card .l { font-size: 12.5px; font-weight: 600; }
+.summary-card .s { font-size: 11.5px; color: var(--muted); }
+.failures-table td { vertical-align: top; }
+.failures-table .detail { max-width: 420px; }
+.failures-table details { margin-top: 4px; }
+.failures-table summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.failures-table .hex { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; word-break: break-all; background: var(--surface-2); padding: 4px 6px; border-radius: 6px; margin-top: 4px; }
+.failures-table .hint { font-size: 12px; color: var(--muted); margin-top: 2px; }
+tr.flash td { animation: flash 1.5s ease-out; }
+@keyframes flash { from { background: color-mix(in srgb, var(--warn) 22%, transparent); } to { background: transparent; } }
+.badge.k-unknown_imei, .badge.k-transport_mismatch, .badge.k-disabled { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+.badge.k-crc, .badge.k-decode_error, .badge.k-udp_invalid, .badge.k-tls { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+
 /* Carte */
 .view-map { display: flex; position: relative; }
 .sidebar { width: 290px; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 12px; gap: 8px; min-height: 0; }
@@ -197,3 +217,8 @@ label.inline { flex-direction: row; align-items: center; gap: 8px; }
   .page { padding: 16px; }
   .form .grid { grid-template-columns: 1fr; }
 }
+
+/* Filtres en ligne dans l'en-tête de page, libellés de type sur une ligne */
+.page-head .row select { width: auto; }
+.failures-table .badge { white-space: nowrap; }
+.failures-table td:first-child { white-space: nowrap; }

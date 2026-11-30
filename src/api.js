@@ -4,6 +4,7 @@ const express = require('express');
 const { hashPassword, verifyPassword, ROLES } = require('./auth');
 const { serializeCommand } = require('./deviceManager');
 const { describeIo, IO } = require('./teltonika/ioElements');
+const { KINDS } = require('./failureLog');
 
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
@@ -136,7 +137,7 @@ function createApi({ db, auth, manager, config }) {
     const info = db.prepare(`INSERT INTO devices (name, imei, model, transport, codec, phone, description, color, enabled, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(d.name, d.imei, d.model, d.transport, d.codec, d.phone,
       d.description, d.color, d.enabled, Date.now());
-    db.prepare('DELETE FROM unknown_devices WHERE imei = ?').run(d.imei);
+    manager.failures.forgetImei(d.imei);
     const id = Number(info.lastInsertRowid);
     manager.emitDevice(id);
     res.status(201);
@@ -153,6 +154,9 @@ function createApi({ db, auth, manager, config }) {
     if (keys.length) {
       db.prepare(`UPDATE devices SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`)
         .run(...keys.map((k) => d[k]), existing.id);
+      // La configuration a changé : les refus passés ne sont plus d'actualité
+      manager.failures.forgetImei(existing.imei);
+      if (d.imei) manager.failures.forgetImei(d.imei);
     }
     manager.emitDevice(existing.id);
     return manager.getById(existing.id);
@@ -252,17 +256,30 @@ function createApi({ db, auth, manager, config }) {
     return { ok: true };
   }));
 
-  /* -------------------- IMEI inconnus / refusés -------------------- */
+  /* -------------------- Connexions échouées -------------------- */
 
-  api.get('/unknown-devices', operator, wrap(() =>
-    db.prepare('SELECT * FROM unknown_devices ORDER BY last_seen DESC LIMIT 200').all().map((u) => ({
-      imei: u.imei, transport: u.transport, reason: u.reason, ip: u.ip,
-      firstSeen: u.first_seen, lastSeen: u.last_seen, attempts: u.attempts,
-    }))));
+  api.get('/connection-failures', operator, wrap((req) => {
+    const hours = req.query.hours === undefined ? 24 : Math.max(parseInt(req.query.hours, 10) || 0, 0);
+    const kind = req.query.kind || undefined;
+    const transport = req.query.transport || undefined;
+    if (kind && !KINDS[kind]) throw new HttpError(400, 'Type inconnu');
+    if (transport && !['tcp', 'udp'].includes(transport)) throw new HttpError(400, 'Transport invalide');
+    return {
+      hours,
+      kinds: Object.entries(KINDS).map(([id, k]) => ({ id, label: k.label, hint: k.hint })),
+      ...manager.failures.list({ hours, kind, transport }),
+    };
+  }));
 
-  api.delete('/unknown-devices/:imei', operator, wrap((req) => {
-    db.prepare('DELETE FROM unknown_devices WHERE imei = ?').run(req.params.imei);
+  api.delete('/connection-failures/:id', operator, wrap((req) => {
+    if (!manager.failures.remove(Number(req.params.id))) throw new HttpError(404, 'Entrée introuvable');
     return { ok: true };
+  }));
+
+  api.delete('/connection-failures', operator, wrap((req) => {
+    const kind = req.query.kind || undefined;
+    if (kind && !KINDS[kind]) throw new HttpError(400, 'Type inconnu');
+    return { ok: true, deleted: manager.failures.clear({ kind }) };
   }));
 
   /* -------------------- Utilisateurs -------------------- */

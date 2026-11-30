@@ -125,18 +125,21 @@
   /* Navigation                                                    */
   /* ------------------------------------------------------------ */
 
-  const ROUTES = { '#/carte': 'map', '#/materiels': 'devices', '#/utilisateurs': 'users', '#/parametres': 'settings' };
+  const ROUTES = {
+    '#/carte': 'map', '#/materiels': 'devices', '#/connexions': 'failures', '#/utilisateurs': 'users', '#/parametres': 'settings',
+  };
 
   function route() {
     if (!state.user) return;
     let view = ROUTES[location.hash] || 'map';
-    if (view === 'devices' && !can('operator')) view = 'map';
+    if ((view === 'devices' || view === 'failures') && !can('operator')) view = 'map';
     if (view === 'users' && !can('admin')) view = 'map';
     $$('.view').forEach((v) => v.classList.add('hidden'));
     $(`#view-${view}`).classList.remove('hidden');
     $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === view));
     if (view === 'map') setTimeout(() => state.map && state.map.invalidateSize(), 0);
     if (view === 'devices') renderDevicesPage();
+    if (view === 'failures') { setUnseenFailures(0); renderFailuresPage(); }
     if (view === 'users') renderUsersPage();
     if (view === 'settings') renderSettingsPage();
   }
@@ -176,8 +179,8 @@
         refreshAll();
       } else if (msg.type === 'command') {
         onCommandEvent(msg.command);
-      } else if (msg.type === 'unknown') {
-        if (!$('#view-devices').classList.contains('hidden')) renderUnknown();
+      } else if (msg.type === 'failure') {
+        onFailureEvent(msg.failure);
       }
     };
   }
@@ -577,7 +580,6 @@
 
   function renderDevicesPage() {
     renderDevicesTable();
-    renderUnknown();
   }
 
   function renderDevicesTable() {
@@ -609,30 +611,6 @@
         toast('Matériel supprimé');
       } catch (err) { toast(err.message, 'error'); }
     }));
-  }
-
-  async function renderUnknown() {
-    try {
-      const list = await api('/unknown-devices');
-      $('#unknown-table').innerHTML = list.map((u) => `<tr>
-          <td class="mono">${esc(u.imei)}</td>
-          <td>${esc((u.transport || '').toUpperCase())}</td>
-          <td>${esc(u.reason)}</td>
-          <td class="mono">${esc(u.ip)}</td>
-          <td>${esc(fmtDate(u.lastSeen))}</td>
-          <td>${u.attempts}</td>
-          <td class="actions">
-            ${u.reason === 'IMEI non enregistré' ? `<button class="btn small primary" data-adopt="${esc(u.imei)}" data-transport="${esc(u.transport)}">Ajouter</button>` : ''}
-            <button class="btn small ghost" data-forget="${esc(u.imei)}">Ignorer</button>
-          </td></tr>`).join('') || '<tr><td colspan="7" class="muted">Aucune connexion refusée</td></tr>';
-      $$('[data-adopt]').forEach((b) => b.addEventListener('click', () => deviceForm(null, { imei: b.dataset.adopt, transport: b.dataset.transport })));
-      $$('[data-forget]').forEach((b) => b.addEventListener('click', async () => {
-        await api(`/unknown-devices/${b.dataset.forget}`, { method: 'DELETE' });
-        renderUnknown();
-      }));
-    } catch (err) {
-      toast(err.message, 'error');
-    }
   }
 
   $('#add-device-btn').addEventListener('click', () => deviceForm(null));
@@ -673,7 +651,7 @@
           : await api('/devices', { method: 'POST', body });
         state.devices.set(saved.id, saved);
         refreshAll();
-        renderUnknown();
+        if (!$('#view-failures').classList.contains('hidden')) renderFailuresPage();
         toast(device ? 'Matériel mis à jour' : 'Matériel ajouté');
       },
     });
@@ -686,6 +664,108 @@
     form.codec.addEventListener('change', hints);
     hints();
   }
+
+  /* ------------------------------------------------------------ */
+  /* Page Connexions échouées                                      */
+  /* ------------------------------------------------------------ */
+
+  const failuresState = { kind: '', unseen: 0, timer: null, flashId: null };
+
+  function setUnseenFailures(n) {
+    failuresState.unseen = n;
+    const b = $('#failures-badge');
+    b.textContent = n > 99 ? '99+' : String(n);
+    b.classList.toggle('hidden', n === 0);
+  }
+
+  function onFailureEvent(f) {
+    if ($('#view-failures').classList.contains('hidden')) {
+      setUnseenFailures(failuresState.unseen + 1);
+      return;
+    }
+    // Regroupe les mises à jour rapprochées (sondes répétées)
+    failuresState.flashId = f.id;
+    clearTimeout(failuresState.timer);
+    failuresState.timer = setTimeout(renderFailuresPage, 400);
+  }
+
+  function failureQuery() {
+    const q = new URLSearchParams({ hours: $('#failures-hours').value });
+    if ($('#failures-transport').value) q.set('transport', $('#failures-transport').value);
+    if (failuresState.kind) q.set('kind', failuresState.kind);
+    return q.toString();
+  }
+
+  async function renderFailuresPage() {
+    let data;
+    try {
+      data = await api(`/connection-failures?${failureQuery()}`);
+    } catch (err) {
+      toast(err.message, 'error');
+      return;
+    }
+    const hints = Object.fromEntries(data.kinds.map((k) => [k.id, k]));
+    const total = data.summary.reduce((a, s) => a + s.attempts, 0);
+    const origins = data.summary.reduce((a, s) => a + s.addresses, 0);
+
+    // Cartes de synthèse (cliquables pour filtrer par type)
+    $('#failures-summary').innerHTML = [
+      `<button class="summary-card ${failuresState.kind ? '' : 'active'}" data-kind="">
+         <div class="n">${total}</div><div class="l">Toutes les causes</div>
+         <div class="s">${origins} origine(s)</div></button>`,
+      ...data.summary.map((s) => `<button class="summary-card ${failuresState.kind === s.kind ? 'active' : ''}" data-kind="${esc(s.kind)}" title="${esc(hints[s.kind]?.hint || '')}">
+         <div class="n">${s.attempts}</div><div class="l">${esc(s.label)}</div>
+         <div class="s">${s.addresses} origine(s) · ${esc(ago(s.last_seen))}</div></button>`),
+    ].join('');
+    $$('#failures-summary .summary-card').forEach((b) => b.addEventListener('click', () => {
+      failuresState.kind = b.dataset.kind;
+      renderFailuresPage();
+    }));
+
+    $('#failures-table').innerHTML = data.items.map((f) => {
+      const device = f.imei ? [...state.devices.values()].find((d) => d.imei === f.imei) : null;
+      let action = '';
+      if (f.kind === 'unknown_imei' && !device) {
+        action = `<button class="btn small primary" data-fadopt="${esc(f.imei)}" data-transport="${esc(f.transport)}">Ajouter</button>`;
+      } else if (device && ['transport_mismatch', 'disabled'].includes(f.kind)) {
+        action = `<button class="btn small" data-fedit="${device.id}">Modifier la fiche</button>`;
+      }
+      return `<tr data-id="${f.id}" class="${f.id === failuresState.flashId ? 'flash' : ''}">
+        <td>${esc(fmtDate(f.lastSeen))}<div class="muted small">${esc(ago(f.lastSeen))}</div></td>
+        <td><span class="badge k-${esc(f.kind)}">${esc(f.label)}</span></td>
+        <td><span class="mono">${esc(f.address)}</span><div class="muted small">${esc(f.transport.toUpperCase())}${f.lastPort ? ` · port source ${f.lastPort}` : ''}</div></td>
+        <td>${f.imei ? `<span class="mono">${esc(f.imei)}</span>${device ? `<div class="muted small">${esc(device.name)}</div>` : ''}` : '<span class="muted">—</span>'}</td>
+        <td class="detail">${esc(f.message)}
+          ${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ''}
+          ${f.sample ? `<details><summary>Octets reçus</summary><div class="hex">${esc(f.sample)}</div></details>` : ''}</td>
+        <td>${f.attempts}<div class="muted small">depuis ${esc(fmtDate(f.firstSeen))}</div></td>
+        <td class="actions">${action}<button class="btn small ghost" data-fdel="${f.id}" title="Retirer de la liste">✕</button></td>
+      </tr>`;
+    }).join('') || `<tr><td colspan="7" class="muted">Aucune connexion échouée sur la période${failuresState.kind ? ' pour ce type' : ''}.</td></tr>`;
+    failuresState.flashId = null;
+
+    $$('[data-fadopt]').forEach((b) => b.addEventListener('click', () => deviceForm(null, { imei: b.dataset.fadopt, transport: b.dataset.transport })));
+    $$('[data-fedit]').forEach((b) => b.addEventListener('click', () => deviceForm(state.devices.get(Number(b.dataset.fedit)))));
+    $$('[data-fdel]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        await api(`/connection-failures/${b.dataset.fdel}`, { method: 'DELETE' });
+        renderFailuresPage();
+      } catch (err) { toast(err.message, 'error'); }
+    }));
+  }
+
+  $('#failures-hours').addEventListener('change', renderFailuresPage);
+  $('#failures-transport').addEventListener('change', renderFailuresPage);
+  $('#failures-clear').addEventListener('click', async () => {
+    const what = failuresState.kind ? 'toutes les entrées de ce type' : 'tout le journal des connexions échouées';
+    if (!confirm(`Effacer ${what} ?`)) return;
+    try {
+      const q = failuresState.kind ? `?kind=${encodeURIComponent(failuresState.kind)}` : '';
+      await api(`/connection-failures${q}`, { method: 'DELETE' });
+      renderFailuresPage();
+    } catch (err) { toast(err.message, 'error'); }
+  });
+
 
   /* ------------------------------------------------------------ */
   /* Page Utilisateurs                                             */

@@ -117,7 +117,16 @@ définir `SECURE_COOKIES=true`. Le proxy doit transmettre les WebSocket (`/ws`).
    **même transport et même codec** que dans le boîtier.
 
 Un boîtier qui se connecte sans être enregistré, désactivé, ou avec un autre transport que celui de sa
-fiche, est refusé et apparaît dans **Connexions refusées** (bouton « Ajouter » pour l'enregistrer en un clic).
+fiche, est refusé et apparaît dans la page **Connexions** (bouton « Ajouter » pour l'enregistrer en un clic).
+
+### Page Connexions (opérateurs et administrateurs)
+
+Journal en direct de tout ce qui arrive sur les ports Teltonika sans aboutir : connexion vide, chiffrement
+TLS, requête HTTP, données sans IMEI, IMEI inconnu, matériel désactivé, mauvais protocole, CRC invalide,
+erreur de décodage, datagramme UDP invalide. Les tentatives identiques (même adresse, même cause) sont
+regroupées avec un compteur, avec les premiers octets reçus pour le diagnostic. Filtres par période,
+transport et cause ; conservation `FAILURE_RETENTION_DAYS` (30 jours par défaut, 5 000 lignes max.).
+Une connexion TCP qui n'envoie pas son IMEI dans les 30 s est fermée.
 Si le codec reçu diffère de celui de la fiche, les données sont tout de même décodées et un ⚠ est affiché.
 
 Configuration à distance par SMS (deux espaces au début si aucun identifiant SMS n'est défini) :
@@ -176,11 +185,11 @@ Authentification par cookie de session (`POST /api/auth/login`).
 | GET | `/api/devices/:id/positions?from=&to=` | Lecteur |
 | GET | `/api/devices/:id/positions.csv?from=&to=` | Lecteur |
 | GET / POST | `/api/devices/:id/commands` | Lecteur / Opérateur |
-| GET | `/api/unknown-devices` | Opérateur |
+| GET / DELETE | `/api/connection-failures?hours=&kind=&transport=` | Opérateur |
 | GET / POST / PUT / DELETE | `/api/users` | Admin |
 | GET | `/api/server` | Lecteur |
 
-Temps réel : WebSocket `/ws` (messages `device`, `command`, `snapshot`, `deviceDeleted`, `unknown`).
+Temps réel : WebSocket `/ws` (messages `device`, `command`, `snapshot`, `deviceDeleted`, `failure`).
 
 ## Structure
 
@@ -191,6 +200,7 @@ src/
   auth.js               sessions, mots de passe (scrypt), rôles
   db.js                 schéma SQLite
   deviceManager.js      stockage des positions, file de commandes, état des liaisons
+  failureLog.js         journal des connexions échouées
   teltonika/
     codec.js            décodage/encodage Codec 8, 8E, 16, 12 (TCP et UDP)
     crc.js              CRC-16/IBM

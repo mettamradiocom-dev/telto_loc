@@ -80,15 +80,21 @@ CREATE TABLE IF NOT EXISTS commands (
 );
 CREATE INDEX IF NOT EXISTS idx_commands_device ON commands(device_id, id);
 
-CREATE TABLE IF NOT EXISTS unknown_devices (
-  imei TEXT PRIMARY KEY,
-  transport TEXT,
-  reason TEXT,
-  ip TEXT,
+CREATE TABLE IF NOT EXISTS connection_failures (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  transport TEXT NOT NULL,
+  address TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  imei TEXT NOT NULL DEFAULT '',
+  message TEXT,
+  sample TEXT,
+  last_port INTEGER,
   first_seen INTEGER NOT NULL,
   last_seen INTEGER NOT NULL,
-  attempts INTEGER NOT NULL DEFAULT 1
+  attempts INTEGER NOT NULL DEFAULT 1,
+  UNIQUE (transport, address, kind, imei)
 );
+CREATE INDEX IF NOT EXISTS idx_failures_last_seen ON connection_failures(last_seen);
 `;
 
 function openDatabase(dbPath) {
@@ -96,7 +102,28 @@ function openDatabase(dbPath) {
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
+  migrate(db);
   return db;
+}
+
+/** Migrations des bases créées par une version précédente. */
+function migrate(db) {
+  const hasUnknown = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'unknown_devices'").get();
+  if (hasUnknown) {
+    // Ancienne liste des IMEI refusés -> journal des connexions échouées
+    db.exec(`
+      INSERT OR IGNORE INTO connection_failures
+        (transport, address, kind, imei, message, last_port, first_seen, last_seen, attempts)
+      SELECT COALESCE(transport, 'tcp'),
+        -- "adresse:port" -> "adresse" (on retire les chiffres finaux puis le ':')
+        CASE WHEN instr(ip, ':') > 0 THEN rtrim(rtrim(ip, '0123456789'), ':') ELSE COALESCE(ip, '') END,
+        CASE WHEN reason = 'IMEI non enregistré' THEN 'unknown_imei'
+             WHEN reason = 'Matériel désactivé' THEN 'disabled' ELSE 'transport_mismatch' END,
+        imei, reason, NULL, first_seen, last_seen, attempts
+      FROM unknown_devices;
+      DROP TABLE unknown_devices;
+    `);
+  }
 }
 
 /** Exécute fn dans une transaction. */

@@ -42,4 +42,6 @@ module.exports = {
 
   // 0 = conservation illimitée de l'historique
   retentionDays: int(process.env.RETENTION_DAYS, 0),
+  // Durée de conservation du journal des connexions échouées
+  failureRetentionDays: int(process.env.FAILURE_RETENTION_DAYS, 30),
 };
