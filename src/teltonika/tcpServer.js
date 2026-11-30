@@ -82,6 +82,12 @@ function startTcpServer(manager, { host, port }, log = console) {
 
         // 2) Trames de données
         for (;;) {
+          // Octets 0xFF entre les trames : « ping » du boîtier pour garder la liaison ouverte.
+          // Une trame commence toujours par le préambule 0x00000000, ils ne peuvent donc pas en faire partie.
+          let pings = 0;
+          while (pings < buffer.length && buffer[pings] === 0xff) pings++;
+          if (pings) buffer = buffer.subarray(pings);
+
           const frame = codec.tryParseTcpFrame(buffer);
           if (!frame) break;
           const raw = buffer.subarray(0, frame.consumed);

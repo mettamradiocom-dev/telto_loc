@@ -92,7 +92,8 @@ test('chaîne complète : API, TCP, UDP, Codec 12, rejets', async (t) => {
   await waitFor(() => received().length >= 1);
   assert.equal(received()[0], 0x01);
 
-  sock.write(codec.wrapTcp(codec.buildAvlDataField(codec.CODEC.C8E, [record(48.85, 2.35, 40), record(48.86, 2.36, 50)])));
+  // Précédée de « pings » 0xFF, comme le font les boîtiers en attente
+  sock.write(Buffer.concat([Buffer.from([0xff, 0xff]), codec.wrapTcp(codec.buildAvlDataField(codec.CODEC.C8E, [record(48.85, 2.35, 40), record(48.86, 2.36, 50)]))]));
   // Attendu : la commande en attente (Codec 12) puis/ou l'ack
   await waitFor(() => {
     const b = received().subarray(1);
@@ -107,7 +108,10 @@ test('chaîne complète : API, TCP, UDP, Codec 12, rejets', async (t) => {
   assert.equal(received().readUInt32BE(1 + cmdFrame.consumed), 2, 'ack de 2 enregistrements');
 
   // Réponse du boîtier
-  sock.write(codec.wrapTcp(codec.buildCodec12Body('GPS:1 Sat:10 Lat:48.86 Long:2.36', 0x06)));
+  // Réponse précédée de 5 pings 0xFF (cas réel observé sur un FMM920), envoyés séparément
+  sock.write(Buffer.from([0xff, 0xff, 0xff]));
+  await sleep(20);
+  sock.write(Buffer.concat([Buffer.from([0xff, 0xff]), codec.wrapTcp(codec.buildCodec12Body('GPS:1 Sat:10 Lat:48.86 Long:2.36', 0x06))]));
   await waitFor(async () => (await call(`/devices/${tcpDev.data.id}/commands`)).data[0].status === 'answered');
   const cmds = (await call(`/devices/${tcpDev.data.id}/commands`)).data;
   assert.match(cmds[0].response, /^GPS:1/);
