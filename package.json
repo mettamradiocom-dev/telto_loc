@@ -1,0 +1,31 @@
+{
+  "name": "telto-loc",
+  "version": "1.0.0",
+  "description": "Serveur de géolocalisation pour trackers Teltonika FMM920 (Codec 8/8E/16/12, TCP/UDP) avec interface web",
+  "main": "src/index.js",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/index.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "simulate": "node scripts/simulator.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mettamradiocom-dev/telto_loc.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mettamradiocom-dev/telto_loc/issues"
+  },
+  "homepage": "https://github.com/mettamradiocom-dev/telto_loc#readme",
+  "dependencies": {
+    "express": "^4.22.3",
+    "leaflet": "^1.9.4",
+    "ws": "^8.23.1"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  }
+}

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Telto Loc — Géolocalisation Teltonika</title>
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <!-- Écran de connexion -->
+  <div id="login-screen" class="login-screen hidden">
+    <form id="login-form" class="login-card">
+      <h1><span class="logo-dot"></span> Telto Loc</h1>
+      <p class="muted">Géolocalisation des trackers Teltonika</p>
+      <label>Identifiant <input name="username" autocomplete="username" required autofocus></label>
+      <label>Mot de passe <input name="password" type="password" autocomplete="current-password" required></label>
+      <p id="login-error" class="error"></p>
+      <button type="submit" class="btn primary">Se connecter</button>
+    </form>
+  </div>
+
+  <!-- Application -->
+  <div id="app" class="app hidden">
+    <header class="topbar">
+      <div class="brand"><span class="logo-dot"></span> Telto Loc</div>
+      <nav id="nav">
+        <a href="#/carte" data-view="map">Carte</a>
+        <a href="#/materiels" data-view="devices" data-role="operator">Matériels</a>
+        <a href="#/utilisateurs" data-view="users" data-role="admin">Utilisateurs</a>
+        <a href="#/parametres" data-view="settings">Paramètres</a>
+      </nav>
+      <div class="user-box">
+        <span id="ws-status" class="ws-dot" title="Temps réel"></span>
+        <span id="user-label"></span>
+        <button id="logout-btn" class="btn ghost small">Déconnexion</button>
+      </div>
+    </header>
+
+    <!-- Vue carte -->
+    <section id="view-map" class="view view-map">
+      <aside class="sidebar">
+        <input id="device-search" type="search" placeholder="Rechercher un matériel…">
+        <div id="device-counts" class="muted small"></div>
+        <ul id="device-list" class="device-list"></ul>
+      </aside>
+      <div id="map" class="map"></div>
+      <aside id="detail" class="detail hidden">
+        <div class="detail-head">
+          <div>
+            <h2 id="detail-name"></h2>
+            <div id="detail-sub" class="muted small"></div>
+          </div>
+          <button id="detail-close" class="btn ghost small" aria-label="Fermer">✕</button>
+        </div>
+        <div class="tabs" id="detail-tabs">
+          <button data-tab="live" class="active">Temps réel</button>
+          <button data-tab="history">Historique</button>
+          <button data-tab="commands">Commandes</button>
+        </div>
+        <div class="tab-body" data-tab-body="live">
+          <div id="live-summary" class="kv"></div>
+          <h3>Éléments IO</h3>
+          <table class="io-table"><tbody id="live-io"></tbody></table>
+        </div>
+        <div class="tab-body hidden" data-tab-body="history">
+          <form id="history-form" class="history-form">
+            <label>Du <input type="datetime-local" name="from" required></label>
+            <label>Au <input type="datetime-local" name="to" required></label>
+            <div class="row">
+              <button type="button" class="btn small" data-range="1">1 h</button>
+              <button type="button" class="btn small" data-range="24">24 h</button>
+              <button type="button" class="btn small" data-range="168">7 j</button>
+            </div>
+            <div class="row">
+              <button type="submit" class="btn primary">Afficher le trajet</button>
+              <a id="csv-link" class="btn" href="#">Export CSV</a>
+            </div>
+          </form>
+          <div id="history-stats" class="kv"></div>
+          <div id="playback" class="playback hidden">
+            <div class="row">
+              <button id="play-btn" class="btn small">▶ Lecture</button>
+              <select id="play-speed">
+                <option value="1">x1</option><option value="5" selected>x5</option>
+                <option value="20">x20</option><option value="100">x100</option>
+              </select>
+              <button id="clear-history" class="btn ghost small">Effacer</button>
+            </div>
+            <input id="play-slider" type="range" min="0" max="0" value="0">
+            <div id="play-info" class="kv"></div>
+          </div>
+        </div>
+        <div class="tab-body hidden" data-tab-body="commands">
+          <form id="command-form" class="command-form" data-role="operator">
+            <div class="row">
+              <input name="command" placeholder="ex. getgps" autocomplete="off" required>
+              <button class="btn primary" type="submit">Envoyer</button>
+            </div>
+            <div class="chips" id="command-presets"></div>
+            <p class="muted small" id="command-hint"></p>
+          </form>
+          <ul id="command-list" class="command-list"></ul>
+        </div>
+      </aside>
+    </section>
+
+    <!-- Vue matériels -->
+    <section id="view-devices" class="view page hidden">
+      <div class="page-head">
+        <h1>Matériels</h1>
+        <button id="add-device-btn" class="btn primary">+ Ajouter un matériel</button>
+      </div>
+      <div class="card">
+        <table class="table">
+          <thead><tr><th></th><th>Nom</th><th>IMEI</th><th>Modèle</th><th>Protocole</th><th>Dernière donnée</th><th>Statut</th><th></th></tr></thead>
+          <tbody id="devices-table"></tbody>
+        </table>
+      </div>
+      <h2>Connexions refusées</h2>
+      <p class="muted small">Boîtiers ayant tenté de se connecter sans être enregistrés, désactivés ou avec un protocole différent de celui configuré.</p>
+      <div class="card">
+        <table class="table">
+          <thead><tr><th>IMEI</th><th>Transport</th><th>Motif</th><th>Adresse</th><th>Dernière tentative</th><th>Tentatives</th><th></th></tr></thead>
+          <tbody id="unknown-table"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Vue utilisateurs -->
+    <section id="view-users" class="view page hidden">
+      <div class="page-head">
+        <h1>Utilisateurs</h1>
+        <button id="add-user-btn" class="btn primary">+ Ajouter un utilisateur</button>
+      </div>
+      <div class="card">
+        <table class="table">
+          <thead><tr><th>Identifiant</th><th>Rôle</th><th>Créé le</th><th>Dernière connexion</th><th></th></tr></thead>
+          <tbody id="users-table"></tbody>
+        </table>
+      </div>
+      <div class="card muted small">
+        <strong>Rôles :</strong> <b>Lecteur</b> — carte, historique, IO ·
+        <b>Opérateur</b> — + ajout/modification de matériels, envoi de commandes ·
+        <b>Administrateur</b> — + suppression de matériels et gestion des utilisateurs.
+      </div>
+    </section>
+
+    <!-- Vue paramètres -->
+    <section id="view-settings" class="view page hidden">
+      <h1>Paramètres</h1>
+      <div class="grid-2">
+        <div class="card">
+          <h2>Serveur de réception</h2>
+          <div id="server-info" class="kv"></div>
+        </div>
+        <div class="card">
+          <h2>Mon mot de passe</h2>
+          <form id="password-form" class="form">
+            <label>Mot de passe actuel <input type="password" name="current" autocomplete="current-password" required></label>
+            <label>Nouveau mot de passe <input type="password" name="next" minlength="8" autocomplete="new-password" required></label>
+            <p class="error" id="password-error"></p>
+            <button class="btn primary">Modifier</button>
+          </form>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Configuration du FMM920 (Teltonika Configurator)</h2>
+        <div id="configurator-guide"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Fenêtre modale générique -->
+  <dialog id="modal" class="modal">
+    <form method="dialog" id="modal-form" class="form">
+      <h2 id="modal-title"></h2>
+      <div id="modal-body"></div>
+      <p class="error" id="modal-error"></p>
+      <div class="row end">
+        <button value="cancel" formnovalidate class="btn ghost">Annuler</button>
+        <button value="ok" class="btn primary" id="modal-ok">Enregistrer</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toasts" class="toasts"></div>
+
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,150 @@
+# Telto Loc
+
+Serveur de géolocalisation pour trackers **Teltonika FMM920** (et autres FMx compatibles), avec interface web.
+
+- Réception des données **TCP** et **UDP**
+- Codecs **8**, **8 Extended**, **16** (données AVL) et **12** (commandes GPRS)
+- Choix du transport et du codec **par matériel**, avec refus des connexions non conformes
+- Carte **OpenStreetMap / Leaflet** en **temps réel** (WebSocket)
+- **Historique** des trajets avec relecture, statistiques et **export CSV**
+- Affichage des **éléments IO** : contact, mouvement, tensions, signal GSM, odomètre…
+- **Commandes** à distance (`getgps`, `getinfo`, `setdigout`, `cpureset`…) avec suivi des réponses
+- **Multi-utilisateurs** avec rôles : Lecteur, Opérateur, Administrateur
+- Base **SQLite** intégrée (aucun serveur de base de données à installer)
+
+## Installation
+
+Prérequis : **Node.js 22.13 ou plus récent**.
+
+```bash
+npm install
+```
+
+```bash
+npm start
+```
+
+Au premier démarrage, un compte `admin` est créé et son mot de passe est affiché dans la console
+(ou fixé via `ADMIN_PASSWORD`). Interface : `http://<serveur>:8080`.
+
+Ports par défaut :
+
+| Usage | Port |
+|---|---|
+| Interface web / API | 8080/tcp |
+| Réception Teltonika TCP | 5027/tcp |
+| Réception Teltonika UDP | 5027/udp |
+
+Les ports 5027 TCP et UDP doivent être ouverts sur le pare-feu / redirigés depuis la box vers le serveur.
+
+### Docker
+
+```bash
+docker build -t telto-loc .
+```
+
+```bash
+docker run -d --name telto-loc -p 8080:8080 -p 5027:5027/tcp -p 5027:5027/udp -v telto_data:/data -e PUBLIC_HOST=gps.mondomaine.fr telto-loc
+```
+
+### Configuration
+
+Toutes les options sont des variables d'environnement, listées dans [`.env.example`](.env.example)
+(ports, adresse publique, durée de conservation de l'historique, délais…).
+
+En production, placer l'interface web derrière un reverse proxy HTTPS (Nginx, Caddy, Traefik) et
+définir `SECURE_COOKIES=true`. Le proxy doit transmettre les WebSocket (`/ws`).
+
+## Mise en service d'un FMM920
+
+1. Dans **Teltonika Configurator** → **GPRS** : APN de la carte SIM, puis **Server Settings** :
+   Domain = adresse publique du serveur, Port = `5027`, Protocol = `TCP` ou `UDP`.
+2. **System → Data Protocol** : `Codec 8` ou `Codec 8 Extended`.
+3. Dans l'interface, **Matériels → Ajouter un matériel** : nom, IMEI (15 chiffres),
+   **même transport et même codec** que dans le boîtier.
+
+Un boîtier qui se connecte sans être enregistré, désactivé, ou avec un autre transport que celui de sa
+fiche, est refusé et apparaît dans **Connexions refusées** (bouton « Ajouter » pour l'enregistrer en un clic).
+Si le codec reçu diffère de celui de la fiche, les données sont tout de même décodées et un ⚠ est affiché.
+
+Configuration à distance par SMS (deux espaces au début si aucun identifiant SMS n'est défini) :
+
+```
+  setparam 2004:gps.mondomaine.fr;2005:5027;2006:0
+```
+
+(`2006` : 0 = TCP, 1 = UDP)
+
+## Rôles
+
+| Rôle | Carte, historique, IO | Matériels (ajout / modif.), commandes | Suppression matériels, utilisateurs |
+|---|---|---|---|
+| Lecteur | ✔ | | |
+| Opérateur | ✔ | ✔ | |
+| Administrateur | ✔ | ✔ | ✔ |
+
+## Commandes (Codec 12)
+
+- **TCP** : la commande est envoyée immédiatement si le boîtier est connecté, sinon à sa prochaine connexion.
+- **UDP** : la commande est envoyée juste après l'accusé de la prochaine transmission du boîtier.
+
+Les commandes sont transmises une par une ; sans réponse au bout de `COMMAND_TIMEOUT_SECONDS`,
+elles passent en « Sans réponse ».
+
+## Simulateur
+
+Pour tester sans boîtier physique :
+
+```bash
+npm run simulate -- --imei 356307042441013 --transport tcp --codec 8E --interval 5
+```
+
+Options : `--host`, `--port`, `--transport tcp|udp`, `--codec 8|8E|16`, `--imei`, `--interval` (s),
+`--records` (enregistrements par envoi), `--lat`, `--lng`, `--count`. Le simulateur répond aussi aux commandes.
+
+## Tests
+
+```bash
+npm test
+```
+
+Les tests décodent les trames d'exemple de la documentation officielle Teltonika (Codec 8, 8E, 16, 12,
+UDP) et vérifient toute la chaîne : API, réception TCP/UDP, commandes et refus de protocole.
+
+## API REST (résumé)
+
+Authentification par cookie de session (`POST /api/auth/login`).
+
+| Méthode | Route | Rôle |
+|---|---|---|
+| GET | `/api/devices` | Lecteur |
+| POST / PUT | `/api/devices`, `/api/devices/:id` | Opérateur |
+| DELETE | `/api/devices/:id` | Admin |
+| GET | `/api/devices/:id/positions?from=&to=` | Lecteur |
+| GET | `/api/devices/:id/positions.csv?from=&to=` | Lecteur |
+| GET / POST | `/api/devices/:id/commands` | Lecteur / Opérateur |
+| GET | `/api/unknown-devices` | Opérateur |
+| GET / POST / PUT / DELETE | `/api/users` | Admin |
+| GET | `/api/server` | Lecteur |
+
+Temps réel : WebSocket `/ws` (messages `device`, `command`, `snapshot`, `deviceDeleted`, `unknown`).
+
+## Structure
+
+```
+src/
+  index.js              démarrage HTTP + WebSocket + récepteurs
+  api.js                API REST
+  auth.js               sessions, mots de passe (scrypt), rôles
+  db.js                 schéma SQLite
+  deviceManager.js      stockage des positions, file de commandes, état des liaisons
+  teltonika/
+    codec.js            décodage/encodage Codec 8, 8E, 16, 12 (TCP et UDP)
+    crc.js              CRC-16/IBM
+    ioElements.js       dictionnaire des IO FMM920
+    tcpServer.js        récepteur TCP
+    udpServer.js        récepteur UDP
+public/                 interface web (HTML/CSS/JS, Leaflet)
+scripts/simulator.js    simulateur de boîtier
+test/                   tests
+```

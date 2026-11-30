@@ -1,0 +1,781 @@
+/* Telto Loc — interface web (JavaScript natif, sans framework) */
+(() => {
+  'use strict';
+
+  const ROLE_LEVEL = { viewer: 1, operator: 2, admin: 3 };
+  const ROLE_LABEL = { viewer: 'Lecteur', operator: 'Opérateur', admin: 'Administrateur' };
+  const CMD_STATUS = {
+    pending: ['En attente', 'off'], sent: ['Envoyée', 'warn'], answered: ['Répondue', 'ok'],
+    timeout: ['Sans réponse', 'danger'], cancelled: ['Annulée', 'off'],
+  };
+  const COMMAND_PRESETS = [
+    ['getinfo', 'Informations'], ['getstatus', 'Statut'], ['getgps', 'Position GPS'], ['getver', 'Version'],
+    ['getio', 'États IO'], ['getrecord', 'Forcer un envoi'], ['setdigout 1', 'Sortie 1 ON'],
+    ['setdigout 0', 'Sortie 1 OFF'], ['cpureset', 'Redémarrer'],
+  ];
+
+  const state = {
+    user: null,
+    server: null,
+    devices: new Map(),
+    selectedId: null,
+    filter: '',
+    markers: new Map(),
+    history: null,
+    commands: [],
+    ws: null,
+  };
+
+  /* ------------------------------------------------------------ */
+  /* Utilitaires                                                    */
+  /* ------------------------------------------------------------ */
+
+  const $ = (s, root = document) => root.querySelector(s);
+  const $$ = (s, root = document) => [...root.querySelectorAll(s)];
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fmtDate = (t) => (t ? new Date(t).toLocaleString('fr-FR') : '—');
+  const can = (role) => state.user && ROLE_LEVEL[state.user.role] >= ROLE_LEVEL[role];
+
+  function ago(t) {
+    if (!t) return 'jamais';
+    const s = Math.round((Date.now() - t) / 1000);
+    if (s < 60) return `il y a ${Math.max(s, 0)} s`;
+    if (s < 3600) return `il y a ${Math.round(s / 60)} min`;
+    if (s < 86400) return `il y a ${Math.round(s / 3600)} h`;
+    return `il y a ${Math.round(s / 86400)} j`;
+  }
+
+  function toast(msg, type = '') {
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.textContent = msg;
+    $('#toasts').appendChild(el);
+    setTimeout(() => el.remove(), 4500);
+  }
+
+  async function api(path, options = {}) {
+    const opts = { headers: {}, ...options };
+    if (opts.body && typeof opts.body !== 'string') {
+      opts.body = JSON.stringify(opts.body);
+      opts.headers['Content-Type'] = 'application/json';
+    }
+    const res = await fetch(`/api${path}`, opts);
+    const data = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
+    if (res.status === 401 && path !== '/auth/login') {
+      showLogin();
+      throw new Error('Session expirée');
+    }
+    if (!res.ok) throw new Error(data?.error || `Erreur ${res.status}`);
+    return data;
+  }
+
+  const toLocalInput = (t) => {
+    const d = new Date(t);
+    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    return d.toISOString().slice(0, 16);
+  };
+
+  /* ------------------------------------------------------------ */
+  /* Connexion                                                     */
+  /* ------------------------------------------------------------ */
+
+  function showLogin() {
+    if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
+    state.user = null;
+    $('#app').classList.add('hidden');
+    $('#login-screen').classList.remove('hidden');
+  }
+
+  $('#login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    $('#login-error').textContent = '';
+    try {
+      const { user } = await api('/auth/login', { method: 'POST', body: { username: f.get('username'), password: f.get('password') } });
+      e.target.reset();
+      await boot(user);
+    } catch (err) {
+      $('#login-error').textContent = err.message;
+    }
+  });
+
+  $('#logout-btn').addEventListener('click', async () => {
+    await api('/auth/logout', { method: 'POST' }).catch(() => {});
+    showLogin();
+  });
+
+  async function boot(user) {
+    state.user = user;
+    $('#login-screen').classList.add('hidden');
+    $('#app').classList.remove('hidden');
+    $('#user-label').textContent = `${user.username} · ${ROLE_LABEL[user.role]}`;
+    $$('[data-role]').forEach((el) => el.classList.toggle('hidden', !can(el.dataset.role)));
+
+    state.server = await api('/server');
+    const devices = await api('/devices');
+    state.devices = new Map(devices.map((d) => [d.id, d]));
+    initMap();
+    renderDeviceList();
+    syncMarkers(true);
+    connectWs();
+    route();
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Navigation                                                    */
+  /* ------------------------------------------------------------ */
+
+  const ROUTES = { '#/carte': 'map', '#/materiels': 'devices', '#/utilisateurs': 'users', '#/parametres': 'settings' };
+
+  function route() {
+    if (!state.user) return;
+    let view = ROUTES[location.hash] || 'map';
+    if (view === 'devices' && !can('operator')) view = 'map';
+    if (view === 'users' && !can('admin')) view = 'map';
+    $$('.view').forEach((v) => v.classList.add('hidden'));
+    $(`#view-${view}`).classList.remove('hidden');
+    $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === view));
+    if (view === 'map') setTimeout(() => state.map && state.map.invalidateSize(), 0);
+    if (view === 'devices') renderDevicesPage();
+    if (view === 'users') renderUsersPage();
+    if (view === 'settings') renderSettingsPage();
+  }
+  window.addEventListener('hashchange', route);
+
+  /* ------------------------------------------------------------ */
+  /* Temps réel                                                    */
+  /* ------------------------------------------------------------ */
+
+  function connectWs() {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    state.ws = ws;
+    ws.onopen = () => $('#ws-status').classList.add('on');
+    ws.onclose = () => {
+      $('#ws-status').classList.remove('on');
+      if (state.user) setTimeout(async () => {
+        try {
+          const devices = await api('/devices');
+          state.devices = new Map(devices.map((d) => [d.id, d]));
+          refreshAll();
+          connectWs();
+        } catch { /* showLogin déjà appelé */ }
+      }, 3000);
+    };
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'device') {
+        state.devices.set(msg.device.id, msg.device);
+        refreshAll(msg.device.id);
+      } else if (msg.type === 'snapshot') {
+        state.devices = new Map(msg.devices.map((d) => [d.id, d]));
+        refreshAll();
+      } else if (msg.type === 'deviceDeleted') {
+        state.devices.delete(msg.id);
+        if (state.selectedId === msg.id) closeDetail();
+        refreshAll();
+      } else if (msg.type === 'command') {
+        onCommandEvent(msg.command);
+      } else if (msg.type === 'unknown') {
+        if (!$('#view-devices').classList.contains('hidden')) renderUnknown();
+      }
+    };
+  }
+
+  function refreshAll(changedId) {
+    renderDeviceList();
+    syncMarkers(false);
+    if (state.selectedId && (!changedId || changedId === state.selectedId)) renderDetailHeader(), renderLive();
+    if (!$('#view-devices').classList.contains('hidden')) renderDevicesTable();
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Carte                                                         */
+  /* ------------------------------------------------------------ */
+
+  function initMap() {
+    if (state.map) return;
+    state.map = L.map('map', { zoomControl: true }).setView([46.6, 2.4], 6);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; Contributeurs <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    }).addTo(state.map);
+    state.historyLayer = L.layerGroup().addTo(state.map);
+  }
+
+  function markerIcon(d) {
+    const moving = d.position && d.position.speed > 2;
+    const inner = moving
+      ? `<span class="arrow" style="transform: rotate(${d.position.angle - 90}deg)">➤</span>`
+      : '●';
+    return L.divIcon({
+      className: '',
+      html: `<div class="marker-pin ${d.online ? '' : 'offline'}" style="background:${esc(d.color)}">${inner}</div>`,
+      iconSize: [30, 30],
+      iconAnchor: [15, 15],
+    });
+  }
+
+  function syncMarkers(fit) {
+    if (!state.map) return;
+    const seen = new Set();
+    for (const d of state.devices.values()) {
+      if (!d.position) continue;
+      seen.add(d.id);
+      const ll = [d.position.lat, d.position.lng];
+      let m = state.markers.get(d.id);
+      if (!m) {
+        m = L.marker(ll, { icon: markerIcon(d) }).addTo(state.map);
+        m.bindTooltip('', { direction: 'top', offset: [0, -16], className: 'marker-label' });
+        m.on('click', () => selectDevice(d.id));
+        state.markers.set(d.id, m);
+      } else {
+        m.setLatLng(ll);
+        m.setIcon(markerIcon(d));
+      }
+      m.setTooltipContent(`${esc(d.name)} · ${d.position.speed} km/h`);
+    }
+    for (const [id, m] of state.markers) {
+      if (!seen.has(id)) { m.remove(); state.markers.delete(id); }
+    }
+    if (fit && state.markers.size) {
+      const b = L.latLngBounds([...state.markers.values()].map((m) => m.getLatLng()));
+      state.map.fitBounds(b.pad(0.2), { maxZoom: 15 });
+    }
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Liste des matériels (barre latérale)                          */
+  /* ------------------------------------------------------------ */
+
+  $('#device-search').addEventListener('input', (e) => { state.filter = e.target.value.toLowerCase(); renderDeviceList(); });
+
+  function renderDeviceList() {
+    const list = [...state.devices.values()]
+      .filter((d) => !state.filter || d.name.toLowerCase().includes(state.filter) || d.imei.includes(state.filter))
+      .sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name));
+    const online = [...state.devices.values()].filter((d) => d.online).length;
+    $('#device-counts').textContent = `${state.devices.size} matériel(s) · ${online} en ligne`;
+    $('#device-list').innerHTML = list.map((d) => `
+      <li data-id="${d.id}" class="${d.id === state.selectedId ? 'selected' : ''}">
+        <span class="dot ${d.online ? 'online' : ''}"></span>
+        <div>
+          <div class="name"><span class="swatch" style="background:${esc(d.color)}"></span> ${esc(d.name)}</div>
+          <div class="meta">${d.position ? `${d.position.speed} km/h · ` : 'Pas de position · '}${ago(d.lastSeen)}</div>
+          <div class="meta">${d.transport.toUpperCase()} · Codec ${esc(d.codec)}${d.enabled ? '' : ' · désactivé'}${d.codecMismatch ? ' · ⚠ codec' : ''}</div>
+        </div>
+      </li>`).join('') || '<li class="muted">Aucun matériel</li>';
+    $$('#device-list li[data-id]').forEach((li) => li.addEventListener('click', () => selectDevice(Number(li.dataset.id))));
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Panneau de détail                                             */
+  /* ------------------------------------------------------------ */
+
+  function selectDevice(id) {
+    if (location.hash !== '#/carte' && location.hash !== '') location.hash = '#/carte';
+    state.selectedId = id;
+    clearHistory();
+    $('#detail').classList.remove('hidden');
+    renderDeviceList();
+    renderDetailHeader();
+    renderLive();
+    setHistoryRange(24);
+    loadCommands();
+    const d = state.devices.get(id);
+    if (d && d.position) state.map.setView([d.position.lat, d.position.lng], Math.max(state.map.getZoom(), 14));
+    setTimeout(() => state.map.invalidateSize(), 0);
+  }
+
+  function closeDetail() {
+    state.selectedId = null;
+    clearHistory();
+    $('#detail').classList.add('hidden');
+    renderDeviceList();
+    setTimeout(() => state.map.invalidateSize(), 0);
+  }
+  $('#detail-close').addEventListener('click', closeDetail);
+
+  $$('#detail-tabs button').forEach((b) => b.addEventListener('click', () => {
+    $$('#detail-tabs button').forEach((x) => x.classList.toggle('active', x === b));
+    $$('[data-tab-body]').forEach((x) => x.classList.toggle('hidden', x.dataset.tabBody !== b.dataset.tab));
+  }));
+
+  function renderDetailHeader() {
+    const d = state.devices.get(state.selectedId);
+    if (!d) return;
+    $('#detail-name').textContent = d.name;
+    $('#detail-sub').innerHTML = `${esc(d.model)} · IMEI <span class="mono">${esc(d.imei)}</span><br>
+      <span class="badge ${d.online ? 'ok' : 'off'}">${d.online ? 'En ligne' : 'Hors ligne'}</span>
+      <span class="badge">${d.transport.toUpperCase()} · Codec ${esc(d.codec)}</span>
+      ${d.codecMismatch ? `<span class="badge warn" title="Le boîtier émet en Codec ${esc(d.lastCodec)}">⚠ reçu en Codec ${esc(d.lastCodec)}</span>` : ''}`;
+  }
+
+  function kv(rows) {
+    return rows.map(([k, v]) => `<span class="k">${esc(k)}</span><span class="v">${v}</span>`).join('');
+  }
+
+  function renderLive() {
+    const d = state.devices.get(state.selectedId);
+    if (!d) return;
+    const p = d.position;
+    $('#live-summary').innerHTML = kv([
+      ['Dernière donnée', `${esc(fmtDate(d.lastSeen))}`],
+      ['Heure GPS', esc(fmtDate(p?.time))],
+      ['Position', p ? `<a href="https://www.openstreetmap.org/?mlat=${p.lat}&mlon=${p.lng}#map=17/${p.lat}/${p.lng}" target="_blank" rel="noopener">${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}</a>` : '—'],
+      ['Vitesse', p ? `${p.speed} km/h` : '—'],
+      ['Cap', p ? `${p.angle}°` : '—'],
+      ['Altitude', p ? `${p.altitude} m` : '—'],
+      ['Satellites', p ? String(p.satellites) : '—'],
+      ['Adresse IP', esc(d.lastIp || '—')],
+      ['Liaison', d.connected ? `${esc((d.lastTransport || '').toUpperCase())} active` : 'aucune'],
+    ]);
+    $('#live-io').innerHTML = d.io.length
+      ? d.io.map((io) => `<tr><td><span class="io-id">#${io.id}</span>${esc(io.name)}</td><td>${esc(io.display)}</td></tr>`).join('')
+      : '<tr><td class="muted">Aucune donnée IO reçue</td></tr>';
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Historique et relecture                                       */
+  /* ------------------------------------------------------------ */
+
+  function setHistoryRange(hours) {
+    const now = Date.now();
+    const f = $('#history-form');
+    f.from.value = toLocalInput(now - hours * 3600 * 1000);
+    f.to.value = toLocalInput(now + 60 * 1000);
+    updateCsvLink();
+  }
+  $$('#history-form [data-range]').forEach((b) => b.addEventListener('click', () => setHistoryRange(Number(b.dataset.range))));
+  $('#history-form').addEventListener('change', updateCsvLink);
+
+  function historyQuery() {
+    const f = $('#history-form');
+    return `from=${new Date(f.from.value).getTime()}&to=${new Date(f.to.value).getTime()}`;
+  }
+  function updateCsvLink() {
+    if (state.selectedId) $('#csv-link').href = `/api/devices/${state.selectedId}/positions.csv?${historyQuery()}&limit=50000`;
+  }
+
+  $('#history-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = state.selectedId;
+    try {
+      const data = await api(`/devices/${id}/positions?${historyQuery()}&limit=20000`);
+      if (id !== state.selectedId) return;
+      drawHistory(data.positions);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  function haversine(a, b) {
+    const R = 6371;
+    const dLat = (b.lat - a.lat) * Math.PI / 180;
+    const dLng = (b.lng - a.lng) * Math.PI / 180;
+    const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * Math.PI / 180) * Math.cos(b.lat * Math.PI / 180) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(x));
+  }
+
+  function drawHistory(points) {
+    clearHistory();
+    const d = state.devices.get(state.selectedId);
+    if (!points.length) {
+      $('#history-stats').innerHTML = kv([['Résultat', 'Aucune position sur la période']]);
+      return;
+    }
+    let dist = 0;
+    let maxSpeed = 0;
+    for (let i = 0; i < points.length; i++) {
+      if (i) dist += haversine(points[i - 1], points[i]);
+      maxSpeed = Math.max(maxSpeed, points[i].speed);
+    }
+    const latlngs = points.map((p) => [p.lat, p.lng]);
+    L.polyline(latlngs, { color: d?.color || '#2563eb', weight: 4, opacity: 0.85 }).addTo(state.historyLayer);
+    L.circleMarker(latlngs[0], { radius: 7, color: '#fff', weight: 2, fillColor: '#16a34a', fillOpacity: 1 })
+      .bindTooltip(`Départ · ${fmtDate(points[0].time)}`).addTo(state.historyLayer);
+    L.circleMarker(latlngs[latlngs.length - 1], { radius: 7, color: '#fff', weight: 2, fillColor: '#dc2626', fillOpacity: 1 })
+      .bindTooltip(`Arrivée · ${fmtDate(points[points.length - 1].time)}`).addTo(state.historyLayer);
+    // Arrêts : points à vitesse nulle avec contact coupé
+    for (const p of points) {
+      const ign = p.io.find((io) => io.id === 239);
+      if (p.speed === 0 && ign && ign.raw === 0) {
+        L.circleMarker([p.lat, p.lng], { radius: 4, color: '#64748b', weight: 1, fillOpacity: 0.6 })
+          .bindTooltip(`Arrêt · ${fmtDate(p.time)}`).addTo(state.historyLayer);
+      }
+    }
+    state.map.fitBounds(L.latLngBounds(latlngs).pad(0.15));
+
+    $('#history-stats').innerHTML = kv([
+      ['Points', String(points.length)],
+      ['Distance', `${dist.toFixed(1)} km`],
+      ['Vitesse max', `${maxSpeed} km/h`],
+      ['Début', esc(fmtDate(points[0].time))],
+      ['Fin', esc(fmtDate(points[points.length - 1].time))],
+    ]);
+
+    state.history = { points, index: 0, timer: null };
+    state.history.cursor = L.circleMarker(latlngs[0], { radius: 9, color: '#fff', weight: 3, fillColor: d?.color || '#2563eb', fillOpacity: 1 }).addTo(state.historyLayer);
+    const slider = $('#play-slider');
+    slider.max = String(points.length - 1);
+    slider.value = '0';
+    $('#playback').classList.remove('hidden');
+    showPlaybackPoint(0);
+  }
+
+  function showPlaybackPoint(i) {
+    const h = state.history;
+    if (!h) return;
+    h.index = i;
+    const p = h.points[i];
+    h.cursor.setLatLng([p.lat, p.lng]);
+    $('#play-slider').value = String(i);
+    const keyIo = p.io.filter((io) => [239, 240, 66, 67, 21].includes(io.id));
+    $('#play-info').innerHTML = kv([
+      ['Heure', esc(fmtDate(p.time))],
+      ['Vitesse', `${p.speed} km/h`],
+      ['Cap', `${p.angle}°`],
+      ['Satellites', String(p.satellites)],
+      ...keyIo.map((io) => [io.name, esc(io.display)]),
+    ]);
+  }
+
+  $('#play-slider').addEventListener('input', (e) => { stopPlayback(); showPlaybackPoint(Number(e.target.value)); });
+
+  function stopPlayback() {
+    if (state.history?.timer) clearTimeout(state.history.timer);
+    if (state.history) state.history.timer = null;
+    $('#play-btn').textContent = '▶ Lecture';
+  }
+
+  $('#play-btn').addEventListener('click', () => {
+    const h = state.history;
+    if (!h) return;
+    if (h.timer) return stopPlayback();
+    if (h.index >= h.points.length - 1) showPlaybackPoint(0);
+    $('#play-btn').textContent = '❚❚ Pause';
+    const step = () => {
+      if (h.index >= h.points.length - 1) return stopPlayback();
+      const speed = Number($('#play-speed').value);
+      const gap = h.points[h.index + 1].time - h.points[h.index].time;
+      showPlaybackPoint(h.index + 1);
+      if (!state.map.getBounds().contains(h.cursor.getLatLng())) state.map.panTo(h.cursor.getLatLng());
+      h.timer = setTimeout(step, Math.min(Math.max(gap / speed, 30), 1500));
+    };
+    step();
+  });
+
+  function clearHistory() {
+    stopPlayback();
+    state.history = null;
+    if (state.historyLayer) state.historyLayer.clearLayers();
+    $('#playback').classList.add('hidden');
+    $('#history-stats').innerHTML = '';
+  }
+  $('#clear-history').addEventListener('click', clearHistory);
+
+  /* ------------------------------------------------------------ */
+  /* Commandes Codec 12                                            */
+  /* ------------------------------------------------------------ */
+
+  $('#command-presets').innerHTML = COMMAND_PRESETS
+    .map(([c, label]) => `<button type="button" class="chip" data-cmd="${esc(c)}" title="${esc(c)}">${esc(label)}</button>`).join('');
+  $$('#command-presets .chip').forEach((b) => b.addEventListener('click', () => {
+    $('#command-form').command.value = b.dataset.cmd;
+    $('#command-form').command.focus();
+  }));
+
+  async function loadCommands() {
+    const id = state.selectedId;
+    const d = state.devices.get(id);
+    $('#command-hint').textContent = d?.transport === 'udp'
+      ? 'UDP : la commande sera transmise juste après la prochaine émission du boîtier.'
+      : 'TCP : envoi immédiat si le boîtier est connecté, sinon dès sa prochaine connexion.';
+    try {
+      const cmds = await api(`/devices/${id}/commands`);
+      if (id !== state.selectedId) return;
+      state.commands = cmds;
+      renderCommands();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  function renderCommands() {
+    $('#command-list').innerHTML = state.commands.map((c) => {
+      const [label, cls] = CMD_STATUS[c.status] || [c.status, ''];
+      return `<li>
+        <div class="cmd"><span class="mono">${esc(c.command)}</span><span class="badge ${cls}">${label}</span></div>
+        <div class="muted small">${esc(fmtDate(c.createdAt))}${c.user ? ` · ${esc(c.user)}` : ''}
+          ${c.status === 'pending' && can('operator') ? ` · <a href="#" data-cancel="${c.id}">annuler</a>` : ''}</div>
+        ${c.response ? `<pre>${esc(c.response)}</pre>` : ''}
+      </li>`;
+    }).join('') || '<li class="muted">Aucune commande envoyée</li>';
+    $$('[data-cancel]').forEach((a) => a.addEventListener('click', async (e) => {
+      e.preventDefault();
+      try { await api(`/devices/${state.selectedId}/commands/${a.dataset.cancel}`, { method: 'DELETE' }); } catch (err) { toast(err.message, 'error'); }
+    }));
+  }
+
+  function onCommandEvent(c) {
+    if (c.deviceId !== state.selectedId) return;
+    const i = state.commands.findIndex((x) => x.id === c.id);
+    if (i >= 0) state.commands[i] = c; else state.commands.unshift(c);
+    renderCommands();
+    if (c.status === 'answered') toast(`Réponse reçue pour « ${c.command} »`);
+  }
+
+  $('#command-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = e.target.command;
+    try {
+      await api(`/devices/${state.selectedId}/commands`, { method: 'POST', body: { command: input.value } });
+      input.value = '';
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  /* ------------------------------------------------------------ */
+  /* Modale                                                        */
+  /* ------------------------------------------------------------ */
+
+  function openModal({ title, body, okLabel = 'Enregistrer', onSubmit }) {
+    const dlg = $('#modal');
+    $('#modal-title').textContent = title;
+    $('#modal-body').innerHTML = body;
+    $('#modal-error').textContent = '';
+    $('#modal-ok').textContent = okLabel;
+    const form = $('#modal-form');
+    form.onsubmit = async (e) => {
+      if (e.submitter && e.submitter.value === 'cancel') return;
+      e.preventDefault();
+      try {
+        await onSubmit(new FormData(form));
+        dlg.close();
+      } catch (err) {
+        $('#modal-error').textContent = err.message;
+      }
+    };
+    dlg.showModal();
+    const first = $('#modal-body input:not([type=hidden])');
+    if (first) first.focus();
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Page Matériels                                                */
+  /* ------------------------------------------------------------ */
+
+  function renderDevicesPage() {
+    renderDevicesTable();
+    renderUnknown();
+  }
+
+  function renderDevicesTable() {
+    const rows = [...state.devices.values()].sort((a, b) => a.name.localeCompare(b.name));
+    $('#devices-table').innerHTML = rows.map((d) => `<tr>
+        <td><span class="swatch" style="background:${esc(d.color)}"></span></td>
+        <td><strong>${esc(d.name)}</strong>${d.description ? `<div class="muted small">${esc(d.description)}</div>` : ''}</td>
+        <td class="mono">${esc(d.imei)}</td>
+        <td>${esc(d.model)}</td>
+        <td><span class="badge">${d.transport.toUpperCase()}</span> <span class="badge">Codec ${esc(d.codec)}</span>
+          ${d.codecMismatch ? `<span class="badge warn" title="Reçu en Codec ${esc(d.lastCodec)}">⚠</span>` : ''}</td>
+        <td>${esc(ago(d.lastSeen))}</td>
+        <td>${!d.enabled ? '<span class="badge danger">Désactivé</span>' : d.online ? '<span class="badge ok">En ligne</span>' : '<span class="badge off">Hors ligne</span>'}</td>
+        <td class="actions">
+          <button class="btn small" data-locate="${d.id}">Localiser</button>
+          <button class="btn small" data-edit="${d.id}">Modifier</button>
+          ${can('admin') ? `<button class="btn small danger" data-del="${d.id}">Supprimer</button>` : ''}
+        </td>
+      </tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun matériel. Cliquez sur « Ajouter un matériel ».</td></tr>';
+    $$('[data-locate]').forEach((b) => b.addEventListener('click', () => { location.hash = '#/carte'; selectDevice(Number(b.dataset.locate)); }));
+    $$('[data-edit]').forEach((b) => b.addEventListener('click', () => deviceForm(state.devices.get(Number(b.dataset.edit)))));
+    $$('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+      const d = state.devices.get(Number(b.dataset.del));
+      if (!confirm(`Supprimer « ${d.name} » et tout son historique ?`)) return;
+      try {
+        await api(`/devices/${d.id}`, { method: 'DELETE' });
+        state.devices.delete(d.id);
+        refreshAll();
+        toast('Matériel supprimé');
+      } catch (err) { toast(err.message, 'error'); }
+    }));
+  }
+
+  async function renderUnknown() {
+    try {
+      const list = await api('/unknown-devices');
+      $('#unknown-table').innerHTML = list.map((u) => `<tr>
+          <td class="mono">${esc(u.imei)}</td>
+          <td>${esc((u.transport || '').toUpperCase())}</td>
+          <td>${esc(u.reason)}</td>
+          <td class="mono">${esc(u.ip)}</td>
+          <td>${esc(fmtDate(u.lastSeen))}</td>
+          <td>${u.attempts}</td>
+          <td class="actions">
+            ${u.reason === 'IMEI non enregistré' ? `<button class="btn small primary" data-adopt="${esc(u.imei)}" data-transport="${esc(u.transport)}">Ajouter</button>` : ''}
+            <button class="btn small ghost" data-forget="${esc(u.imei)}">Ignorer</button>
+          </td></tr>`).join('') || '<tr><td colspan="7" class="muted">Aucune connexion refusée</td></tr>';
+      $$('[data-adopt]').forEach((b) => b.addEventListener('click', () => deviceForm(null, { imei: b.dataset.adopt, transport: b.dataset.transport })));
+      $$('[data-forget]').forEach((b) => b.addEventListener('click', async () => {
+        await api(`/unknown-devices/${b.dataset.forget}`, { method: 'DELETE' });
+        renderUnknown();
+      }));
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  $('#add-device-btn').addEventListener('click', () => deviceForm(null));
+
+  function deviceForm(device, preset = {}) {
+    const d = device || { name: '', imei: preset.imei || '', model: 'FMM920', transport: preset.transport || 'tcp', codec: '8E', phone: '', description: '', color: '#2563eb', enabled: true };
+    const codecs = state.server.codecs;
+    const transports = state.server.transports;
+    openModal({
+      title: device ? `Modifier « ${device.name} »` : 'Ajouter un matériel',
+      body: `
+        <div class="grid">
+          <label>Nom <input name="name" value="${esc(d.name)}" maxlength="100" required placeholder="ex. Camion 12"></label>
+          <label>IMEI <input name="imei" value="${esc(d.imei)}" pattern="\\d{15}" maxlength="15" inputmode="numeric" required placeholder="15 chiffres"></label>
+          <label>Modèle <input name="model" value="${esc(d.model)}" maxlength="50"></label>
+          <label>N° de carte SIM <input name="phone" value="${esc(d.phone || '')}" maxlength="30" placeholder="+33…"></label>
+          <label>Transport
+            <select name="transport">${transports.map((t) => `<option value="${t.id}" ${t.id === d.transport ? 'selected' : ''}>${t.label}</option>`).join('')}</select>
+            <span class="hint" id="transport-hint"></span>
+          </label>
+          <label>Codec de données
+            <select name="codec">${codecs.map((c) => `<option value="${c.id}" ${c.id === d.codec ? 'selected' : ''}>${c.label}</option>`).join('')}</select>
+            <span class="hint" id="codec-hint"></span>
+          </label>
+          <label>Couleur <input type="color" name="color" value="${esc(d.color)}"></label>
+          <label class="inline"><input type="checkbox" name="enabled" ${d.enabled ? 'checked' : ''}> Actif (accepter les données)</label>
+        </div>
+        <label>Description <textarea name="description" rows="2" maxlength="500">${esc(d.description || '')}</textarea></label>
+        <p class="hint">Le boîtier doit être configuré avec le même transport : une connexion dans un autre protocole sera refusée et listée dans « Connexions refusées ».</p>`,
+      onSubmit: async (f) => {
+        const body = {
+          name: f.get('name'), imei: f.get('imei'), model: f.get('model'), phone: f.get('phone'),
+          transport: f.get('transport'), codec: f.get('codec'), color: f.get('color'),
+          description: f.get('description'), enabled: f.get('enabled') === 'on',
+        };
+        const saved = device
+          ? await api(`/devices/${device.id}`, { method: 'PUT', body })
+          : await api('/devices', { method: 'POST', body });
+        state.devices.set(saved.id, saved);
+        refreshAll();
+        renderUnknown();
+        toast(device ? 'Matériel mis à jour' : 'Matériel ajouté');
+      },
+    });
+    const form = $('#modal-form');
+    const hints = () => {
+      $('#transport-hint').textContent = transports.find((t) => t.id === form.transport.value)?.description || '';
+      $('#codec-hint').textContent = codecs.find((c) => c.id === form.codec.value)?.description || '';
+    };
+    form.transport.addEventListener('change', hints);
+    form.codec.addEventListener('change', hints);
+    hints();
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Page Utilisateurs                                             */
+  /* ------------------------------------------------------------ */
+
+  async function renderUsersPage() {
+    try {
+      const users = await api('/users');
+      $('#users-table').innerHTML = users.map((u) => `<tr>
+          <td><strong>${esc(u.username)}</strong>${u.id === state.user.id ? ' <span class="muted small">(vous)</span>' : ''}</td>
+          <td><span class="badge">${ROLE_LABEL[u.role]}</span></td>
+          <td>${esc(fmtDate(u.createdAt))}</td>
+          <td>${esc(fmtDate(u.lastLogin))}</td>
+          <td class="actions">
+            <button class="btn small" data-uedit="${u.id}">Modifier</button>
+            ${u.id !== state.user.id ? `<button class="btn small danger" data-udel="${u.id}">Supprimer</button>` : ''}
+          </td></tr>`).join('');
+      $$('[data-uedit]').forEach((b) => b.addEventListener('click', () => userForm(users.find((u) => u.id === Number(b.dataset.uedit)))));
+      $$('[data-udel]').forEach((b) => b.addEventListener('click', async () => {
+        const u = users.find((x) => x.id === Number(b.dataset.udel));
+        if (!confirm(`Supprimer l'utilisateur « ${u.username} » ?`)) return;
+        try { await api(`/users/${u.id}`, { method: 'DELETE' }); renderUsersPage(); } catch (err) { toast(err.message, 'error'); }
+      }));
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  $('#add-user-btn').addEventListener('click', () => userForm(null));
+
+  function userForm(user) {
+    const roleOptions = (sel) => Object.entries(ROLE_LABEL).map(([k, v]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${v}</option>`).join('');
+    openModal({
+      title: user ? `Modifier « ${user.username} »` : 'Ajouter un utilisateur',
+      body: `
+        ${user ? '' : '<label>Identifiant <input name="username" required minlength="3" maxlength="50" autocomplete="off"></label>'}
+        <label>Rôle <select name="role">${roleOptions(user ? user.role : 'viewer')}</select></label>
+        <label>${user ? 'Nouveau mot de passe (laisser vide pour ne pas changer)' : 'Mot de passe'}
+          <input name="password" type="password" minlength="8" autocomplete="new-password" ${user ? '' : 'required'}></label>`,
+      onSubmit: async (f) => {
+        if (user) await api(`/users/${user.id}`, { method: 'PUT', body: { role: f.get('role'), password: f.get('password') } });
+        else await api('/users', { method: 'POST', body: { username: f.get('username'), role: f.get('role'), password: f.get('password') } });
+        renderUsersPage();
+        toast('Utilisateur enregistré');
+      },
+    });
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Page Paramètres                                               */
+  /* ------------------------------------------------------------ */
+
+  function renderSettingsPage() {
+    const s = state.server;
+    const host = s.publicHost || location.hostname;
+    $('#server-info').innerHTML = kv([
+      ['Adresse publique', `<span class="mono">${esc(host)}</span>`],
+      ['Récepteur TCP', s.tcp.enabled ? `<span class="badge ok">port ${s.tcp.port}</span>` : '<span class="badge off">désactivé</span>'],
+      ['Récepteur UDP', s.udp.enabled ? `<span class="badge ok">port ${s.udp.port}</span>` : '<span class="badge off">désactivé</span>'],
+      ['Hors ligne après', `${Math.round(s.offlineAfterSeconds / 60)} min sans données`],
+      ['Conservation', s.retentionDays ? `${s.retentionDays} jours` : 'illimitée'],
+    ]);
+    $('#configurator-guide').innerHTML = `<div class="guide">
+      <ol>
+        <li>Connecter le FMM920 en USB et ouvrir <b>Teltonika Configurator</b>.</li>
+        <li><b>GPRS → Server Settings</b> :
+          Domain <code>${esc(host)}</code>,
+          Port <code>${s.tcp.port}</code> (TCP) ou <code>${s.udp.port}</code> (UDP),
+          Protocol <code>TCP</code> ou <code>UDP</code> — identique au transport choisi pour le matériel.</li>
+        <li><b>GPRS</b> : renseigner l'APN de la carte SIM (et identifiants si nécessaires).</li>
+        <li><b>System → Data Protocol</b> : <code>Codec 8</code> ou <code>Codec 8 Extended</code>, identique au codec choisi dans la fiche matériel.</li>
+        <li><b>Data Acquisition</b> : régler les périodes / distances / angles d'enregistrement selon le mode (Home, Roaming, Unknown).</li>
+        <li><b>I/O</b> : activer les éléments à remonter (Ignition, Movement, External Voltage, GSM Signal…).</li>
+        <li>Enregistrer la configuration, puis ajouter le matériel ici avec son IMEI (15 chiffres, étiquette du boîtier).</li>
+      </ol>
+      <p class="muted small">Configuration à distance par SMS (si le mot de passe SMS est vide, commencer par deux espaces) :<br>
+        <code>&nbsp;&nbsp;setparam 2004:${esc(host)};2005:${s.tcp.port};2006:0</code> (0 = TCP, 1 = UDP)</p>
+      <p class="muted small">Si un matériel affiche « ⚠ codec », le boîtier émet dans un codec différent de celui de sa fiche : les données sont tout de même décodées, mais vérifiez la configuration.</p>
+    </div>`;
+  }
+
+  $('#password-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    $('#password-error').textContent = '';
+    try {
+      await api('/auth/password', { method: 'POST', body: { current: f.get('current'), next: f.get('next') } });
+      e.target.reset();
+      toast('Mot de passe modifié');
+    } catch (err) {
+      $('#password-error').textContent = err.message;
+    }
+  });
+
+  /* ------------------------------------------------------------ */
+  /* Démarrage                                                     */
+  /* ------------------------------------------------------------ */
+
+  setInterval(() => { if (state.user) renderDeviceList(); }, 30000);
+
+  api('/auth/me').then(({ user }) => boot(user)).catch(() => showLogin());
+})();
