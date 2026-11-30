@@ -39,7 +39,8 @@ function start(cfg = config) {
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Referrer-Policy', 'same-origin');
+    // Le Referer (origine seule) est exigé par la politique d'usage des tuiles OpenStreetMap
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
   app.use('/api', createApi({ db, auth, manager, config: cfg }));

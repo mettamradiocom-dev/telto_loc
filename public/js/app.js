@@ -196,10 +196,19 @@
   function initMap() {
     if (state.map) return;
     state.map = L.map('map', { zoomControl: true }).setView([46.6, 2.4], 6);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      attribution: '&copy; Contributeurs <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-    }).addTo(state.map);
+    const osmAttr = '&copy; Contributeurs <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+    const common = { referrerPolicy: 'strict-origin-when-cross-origin', crossOrigin: true };
+    const layers = {
+      'OpenStreetMap': L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { ...common, maxZoom: 19, attribution: osmAttr }),
+      'OSM France': L.tileLayer('https://{s}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png', { ...common, subdomains: 'abc', maxZoom: 20, attribution: `${osmAttr} · OSM France` }),
+      'CARTO clair': L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { ...common, subdomains: 'abcd', maxZoom: 20, attribution: `${osmAttr} · &copy; <a href="https://carto.com/attributions">CARTO</a>` }),
+      'Satellite (Esri)': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { ...common, maxZoom: 19, attribution: 'Tiles &copy; Esri' }),
+    };
+    let saved = null;
+    try { saved = localStorage.getItem('tl_basemap'); } catch { /* stockage indisponible */ }
+    (layers[saved] || layers['OpenStreetMap']).addTo(state.map);
+    L.control.layers(layers, null, { position: 'topright' }).addTo(state.map);
+    state.map.on('baselayerchange', (e) => { try { localStorage.setItem('tl_basemap', e.name); } catch { /* ignoré */ } });
     state.historyLayer = L.layerGroup().addTo(state.map);
   }
 
