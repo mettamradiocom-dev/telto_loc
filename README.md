@@ -37,6 +37,36 @@ Ports par défaut :
 
 Les ports 5027 TCP et UDP doivent être ouverts sur le pare-feu / redirigés depuis la box vers le serveur.
 
+### Vérifier et ouvrir les ports
+
+Linux :
+
+```bash
+sudo ./scripts/check-ports.sh
+```
+
+```bash
+sudo ./scripts/open-ports.sh
+```
+
+`check-ports.sh` vérifie que les ports sont en écoute, autorisés par le pare-feu (ufw, firewalld ou
+iptables) et joignables ; ajouter une adresse en argument pour tester depuis l'extérieur
+(`./scripts/check-ports.sh gps.mondomaine.fr`). `open-ports.sh --dry-run` affiche les commandes sans
+rien modifier.
+
+Windows (PowerShell en administrateur pour l'ouverture) :
+
+```bash
+powershell -ExecutionPolicy Bypass -File scripts\check-ports.ps1
+```
+
+```bash
+powershell -ExecutionPolicy Bypass -File scripts\open-ports.ps1
+```
+
+Les ports sont lus dans `.env`. Derrière une box ou chez un hébergeur cloud, il faut en plus
+rediriger / autoriser ces ports dans leur interface.
+
 ### Docker
 
 ```bash
