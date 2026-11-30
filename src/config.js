@@ -1,6 +1,12 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
+
+// Charge le fichier .env à la racine du projet (ENV_FILE pour un autre chemin).
+// Les variables déjà définies dans l'environnement restent prioritaires.
+const envFile = process.env.ENV_FILE || path.join(__dirname, '..', '.env');
+if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
 
 const bool = (v, d) => (v === undefined ? d : ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase()));
 const int = (v, d) => (v === undefined || v === '' ? d : parseInt(v, 10));

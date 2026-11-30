@@ -1,4 +1,4 @@
-# Vérifie que les ports de Telto Loc sont en écoute et autorisés par le pare-feu Windows.
+# Verifie que les ports de Telto Loc sont en ecoute et autorises par le pare-feu Windows.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\check-ports.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\check-ports.ps1 -Target gps.mondomaine.fr

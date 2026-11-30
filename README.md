@@ -24,6 +24,16 @@ npm install
 npm start
 ```
 
+**Sous Windows**, le plus simple : double-cliquer sur **`demarrer.cmd`**. Le script vérifie Node.js,
+installe les dépendances si besoin, lance le serveur et ouvre le navigateur. Équivalent en ligne de
+commande (options `-Install` pour réinstaller les dépendances, `-NoBrowser` pour ne pas ouvrir le navigateur) :
+
+```bash
+powershell -ExecutionPolicy Bypass -File scripts\start.ps1
+```
+
+Les réglages se font dans un fichier `.env` à la racine (copier `.env.example`), lu automatiquement.
+
 Au premier démarrage, un compte `admin` est créé et son mot de passe est affiché dans la console
 (ou fixé via `ADMIN_PASSWORD`). Interface : `http://<serveur>:8080`.
 
@@ -79,7 +89,8 @@ docker run -d --name telto-loc -p 8080:8080 -p 5027:5027/tcp -p 5027:5027/udp -v
 
 ### Configuration
 
-Toutes les options sont des variables d'environnement, listées dans [`.env.example`](.env.example)
+Toutes les options sont des variables d'environnement, listées dans [`.env.example`](.env.example).
+Copier ce fichier en `.env` à la racine : il est chargé au démarrage (les variables déjà définies restent prioritaires)
 (ports, adresse publique, durée de conservation de l'historique, délais…).
 
 En production, placer l'interface web derrière un reverse proxy HTTPS (Nginx, Caddy, Traefik) et
