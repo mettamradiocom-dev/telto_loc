@@ -47,6 +47,18 @@ Ports par défaut :
 
 Les ports 5027 TCP et UDP doivent être ouverts sur le pare-feu / redirigés depuis la box vers le serveur.
 
+### Mot de passe perdu
+
+Sous Windows, double-cliquer sur **`reinitialiser-mot-de-passe.cmd`** ; sinon :
+
+```bash
+npm run reset-password
+```
+
+Un nouveau mot de passe est généré pour `admin` (le compte est recréé s'il n'existe plus). Variantes :
+`npm run reset-password -- admin MonNouveauMotDePasse` pour le choisir, `npm run reset-password -- --list`
+pour lister les comptes. `ADMIN_PASSWORD` n'est utilisé qu'au tout premier démarrage.
+
 ### Vérifier et ouvrir les ports
 
 Linux :

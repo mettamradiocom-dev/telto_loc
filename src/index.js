@@ -24,6 +24,10 @@ function start(cfg = config) {
   const db = openDatabase(cfg.dbPath);
   const auth = createAuth(db, cfg);
   const admin = auth.ensureAdmin();
+  if (!admin && cfg.adminPassword) {
+    log.info('ADMIN_PASSWORD est ignoré : les comptes existent déjà (utilisé seulement au premier démarrage).');
+    log.info('Pour réinitialiser un mot de passe : npm run reset-password  (ou reinitialiser-mot-de-passe.cmd)');
+  }
   if (admin) {
     log.info('================================================================');
     log.info(` Compte administrateur créé : ${admin.username}`);

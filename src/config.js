@@ -24,7 +24,10 @@ module.exports = {
   // Adresse publique à saisir dans le configurateur Teltonika (affichage seulement)
   publicHost: process.env.PUBLIC_HOST || '',
 
-  dbPath: process.env.DB_PATH || path.join(__dirname, '..', 'data', 'telto_loc.db'),
+  // Un chemin relatif est résolu depuis la racine du projet (et non le dossier courant)
+  dbPath: process.env.DB_PATH === ':memory:'
+    ? ':memory:'
+    : path.resolve(path.join(__dirname, '..'), process.env.DB_PATH || path.join('data', 'telto_loc.db')),
 
   adminUsername: process.env.ADMIN_USERNAME || 'admin',
   adminPassword: process.env.ADMIN_PASSWORD || '',

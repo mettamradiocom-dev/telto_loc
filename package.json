@@ -9,7 +9,8 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/index.js",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
-    "simulate": "node scripts/simulator.js"
+    "simulate": "node scripts/simulator.js",
+    "reset-password": "node --disable-warning=ExperimentalWarning scripts/reset-password.js"
   },
   "repository": {
     "type": "git",
