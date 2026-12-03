@@ -1,0 +1,107 @@
+# CLAUDE.md
+
+Instructions lues automatiquement au début de chaque session sur ce projet.
+
+## Règles de travail (obligatoires)
+
+### Questions avant chaque tâche
+
+Pour CHAQUE tâche demandée par l'utilisateur, même courte, poser d'abord des questions de cadrage avec
+l'outil AskUserQuestion (1 à 4 questions, avec des options et une option recommandée) avant tout travail.
+Ne commencer qu'après les réponses.
+
+### Agents
+
+Chaque tâche est confiée à des agents (outil Agent). Découper la tâche en sous-tâches indépendantes et
+lancer plusieurs agents en parallèle (dans un même message). Dimensionner chaque agent selon sa sous-tâche,
+en fixant le modèle et l'effort :
+
+| Sous-tâche | Modèle | Effort |
+|---|---|---|
+| Simple : documentation, texte, petite correction ciblée, recherche de fichiers | haiku | low |
+| Standard : fonctionnalité d'interface ou d'API, tests, scripts | sonnet | medium |
+| Complexe : protocole Teltonika (codec, trames, CRC), sécurité/authentification, base de données et migrations, architecture | opus | high |
+
+Chaque brief d'agent doit être autonome : objectif, fichiers concernés, contraintes (ne pas commiter,
+fichiers à ne pas toucher si un autre agent y travaille), critère de fin.
+
+### Contrôle après les agents
+
+Relire leurs modifications (`git diff`), lancer `npm test`, vérifier dans le navigateur (Playwright) pour
+tout changement d'interface, corriger si besoin, puis commiter et pousser sur la branche de développement.
+Signaler honnêtement à l'utilisateur ce qui n'a pas pu être testé.
+
+### Langue
+
+Répondre à l'utilisateur en français.
+
+## Projet
+
+Telto Loc : serveur Node.js (>= 22.13) qui reçoit les données des trackers Teltonika FMM920 en TCP et UDP
+(Codec 8, 8E, 16 et commandes Codec 12). Il fournit une interface web : carte temps réel (WebSocket),
+historique, matériels, page Connexions (échecs de connexion), utilisateurs avec rôles viewer/operator/admin.
+Stack : Express, ws, base `node:sqlite` intégrée, Leaflet servi localement. Détails : voir `README.md`.
+
+## Commandes
+
+- Installation : `npm install` ; configuration : copier `.env.example` en `.env`.
+- Lancement : `npm start` ; sous Windows `demarrer.cmd` (appelle `scripts/start.ps1`, options `-Install`, `-NoBrowser`).
+- Tests : `npm test` (10 tests : `test/codec.test.js` et `test/integration.test.js`).
+- Simulateur de boîtier : `npm run simulate -- --imei 356307042441013 --transport tcp --codec 8E --interval 5`
+  (options : `--host --port --transport tcp|udp --codec 8|8E|16 --imei --interval --records --lat --lng --count`).
+- Mot de passe perdu : `npm run reset-password` (ou `-- admin MonMdp`, `-- --list`) ; sous Windows
+  `reinitialiser-mot-de-passe.cmd`.
+- Ports : `scripts/check-ports.sh` / `check-ports.ps1` (vérification) ; `sudo scripts/open-ports.sh`
+  (option `--dry-run`) / `open-ports.ps1` (ouverture pare-feu). Ports lus dans `.env`.
+
+## Architecture
+
+- `src/index.js` : démarrage HTTP + WebSocket (`/ws`) + récepteurs TCP/UDP.
+- `src/config.js` : charge `.env` et expose la configuration.
+- `src/db.js` : ouverture SQLite et schéma (migrations).
+- `src/api.js` : API REST (routes, contrôle des rôles).
+- `src/auth.js` : sessions, mots de passe (scrypt), rôles.
+- `src/deviceManager.js` : stockage des positions, file de commandes, état des liaisons.
+- `src/failureLog.js` : journal des connexions échouées (regroupement, rétention).
+- `src/teltonika/codec.js` : décodage/encodage Codec 8, 8E, 16, 12 (TCP et UDP).
+- `src/teltonika/crc.js` : CRC-16/IBM.
+- `src/teltonika/ioElements.js` : dictionnaire des éléments IO du FMM920.
+- `src/teltonika/tcpServer.js` : récepteur TCP (IMEI, trames, pings, commandes).
+- `src/teltonika/udpServer.js` : récepteur UDP.
+- `public/index.html`, `public/css/style.css`, `public/js/app.js` : interface web (carte Leaflet, historique,
+  matériels, commandes, Connexions, utilisateurs).
+- `scripts/` : `simulator.js`, `reset-password.js`, `start.ps1`, scripts de ports.
+- `test/` : tests `node:test` (codec sur trames officielles, chaîne complète API/TCP/UDP).
+
+## Points d'attention Teltonika
+
+- Un FMM920 envoie toujours son IMEI (2 octets de longueur + 15 chiffres) dès la connexion TCP ; une
+  connexion fermée sans données n'est pas un boîtier (sonde, test de port).
+- En attente, le boîtier envoie des octets 0xFF (« ping ») entre les trames TCP : ils doivent être ignorés
+  (géré dans `src/teltonika/tcpServer.js`), sinon la connexion est coupée et la trame suivante perdue.
+- La réponse `GPS:0 Sat:0` à `getgps` signifie aucun satellite, pas un bug.
+- Les trames d'exemple officielles Teltonika servent de référence dans `test/codec.test.js` : toute
+  modification du codec doit garder ces tests verts.
+- Transport (TCP/UDP) imposé par la fiche matériel ; le codec reçu différent de la fiche est décodé mais signalé.
+- Le `.env` est chargé par `src/config.js` ; un `DB_PATH` relatif est résolu depuis la racine du projet.
+
+## Mode d'emploi : envoi répété d'une commande
+
+Onglet Commandes (opérateur) → case « Répéter automatiquement ».
+- `getrecord` : le boîtier renvoie une position, visible sur la carte ; à utiliser pour tester l'actualisation.
+- `getgps` : réponse texte seulement, pas de position sur la carte.
+- Intervalles : 30 s, 1 min, 2 min, 5 min.
+- La répétition tourne dans le navigateur (page ouverte) ; si la commande précédente n'a pas de réponse,
+  l'envoi suivant est sauté (pas d'empilement).
+- `GPS:0` dans la réponse = pas de satellites.
+
+Détail : voir `README.md`.
+
+## Conventions
+
+- Textes d'interface et messages en français.
+- JavaScript natif côté client, sans framework.
+- Pas de nouvelle dépendance npm sans nécessité.
+- Scripts PowerShell en ASCII seulement (compatibilité Windows PowerShell 5.1), fins de ligne CRLF
+  (voir `.gitattributes` : `*.cmd` et `*.ps1` en CRLF, `*.sh` en LF).
+- Ne jamais inclure d'identifiant de modèle d'IA dans les commits ou le code.
