@@ -4,6 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MAirTrack — Géolocalisation</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('tl_theme');
+        if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+      } catch (e) { /* stockage indisponible */ }
+    })();
+  </script>
   <link rel="icon" type="image/svg+xml" href="img/favicon.svg">
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="css/style.css">
@@ -11,8 +19,13 @@
 <body>
   <!-- Écran de connexion -->
   <div id="login-screen" class="login-screen hidden">
+    <div class="theme-switch login-theme" role="group" aria-label="Thème d'affichage">
+        <button type="button" data-theme-choice="auto" title="Thème automatique (système)" aria-label="Thème automatique (système)">A</button>
+        <button type="button" data-theme-choice="light" title="Thème clair" aria-label="Thème clair">☀</button>
+        <button type="button" data-theme-choice="dark" title="Thème sombre" aria-label="Thème sombre">☾</button>
+      </div>
     <form id="login-form" class="login-card">
-      <h1><picture><source srcset="img/logo-dark.svg" media="(prefers-color-scheme: dark)"><img src="img/logo.svg" alt="MAirTrack" class="logo logo-login"></picture></h1>
+      <h1><img src="img/logo.svg" alt="MAirTrack" class="logo logo-login logo-light"><img src="img/logo-dark.svg" alt="" aria-hidden="true" class="logo logo-login logo-dark"></h1>
       <p class="muted">Géolocalisation des trackers Teltonika</p>
       <label>Identifiant <input name="username" autocomplete="username" required autofocus></label>
       <label>Mot de passe <input name="password" type="password" autocomplete="current-password" required></label>
@@ -24,7 +37,7 @@
   <!-- Application -->
   <div id="app" class="app hidden">
     <header class="topbar">
-      <div class="brand"><picture><source srcset="img/logo-dark.svg" media="(prefers-color-scheme: dark)"><img src="img/logo.svg" alt="MAirTrack" class="logo logo-top"></picture></div>
+      <div class="brand"><img src="img/logo.svg" alt="MAirTrack" class="logo logo-top logo-light"><img src="img/logo-dark.svg" alt="" aria-hidden="true" class="logo logo-top logo-dark"></div>
       <nav id="nav">
         <a href="#/carte" data-view="map">Carte</a>
         <a href="#/materiels" data-view="devices" data-perm="edit_devices manage_devices">Matériels</a>
@@ -33,6 +46,11 @@
         <a href="#/parametres" data-view="settings">Paramètres</a>
       </nav>
       <div class="user-box">
+        <div class="theme-switch" role="group" aria-label="Thème d'affichage">
+        <button type="button" data-theme-choice="auto" title="Thème automatique (système)" aria-label="Thème automatique (système)">A</button>
+        <button type="button" data-theme-choice="light" title="Thème clair" aria-label="Thème clair">☀</button>
+        <button type="button" data-theme-choice="dark" title="Thème sombre" aria-label="Thème sombre">☾</button>
+      </div>
         <span id="ws-status" class="ws-dot" title="Temps réel"></span>
         <span id="user-label"></span>
         <button id="logout-btn" class="btn ghost small">Déconnexion</button>

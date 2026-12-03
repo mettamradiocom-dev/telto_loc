@@ -4,11 +4,11 @@
   --surface-2: #f8fafc;
   --border: #e2e8f0;
   --text: #0f172a;
-  --muted: #64748b;
+  --muted: #586579;
   --primary: #2563eb;
   --primary-text: #ffffff;
-  --ok: #16a34a;
-  --warn: #d97706;
+  --ok: #15803d;
+  --warn: #b45309;
   --danger: #dc2626;
   --off: #94a3b8;
   --shadow: 0 1px 3px rgba(15, 23, 42, .08), 0 4px 16px rgba(15, 23, 42, .05);
@@ -16,17 +16,38 @@
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0b1120;
     --surface: #111827;
     --surface-2: #1a2333;
-    --border: #273246;
+    --border: #2f3b52;
     --text: #e5e9f0;
-    --muted: #94a3b8;
-    --primary: #3b82f6;
-    --shadow: 0 1px 3px rgba(0, 0, 0, .4);
+    --muted: #a0aec0;
+    --primary: #60a5fa;
+    --primary-text: #0b1120;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+    --danger: #f87171;
+    --off: #64748b;
+    --shadow: 0 1px 3px rgba(0, 0, 0, .5), 0 4px 16px rgba(0, 0, 0, .3);
     color-scheme: dark;
   }
+}
+:root[data-theme="dark"] {
+  --bg: #0b1120;
+  --surface: #111827;
+  --surface-2: #1a2333;
+  --border: #2f3b52;
+  --text: #e5e9f0;
+  --muted: #a0aec0;
+  --primary: #60a5fa;
+  --primary-text: #0b1120;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --danger: #f87171;
+  --off: #64748b;
+  --shadow: 0 1px 3px rgba(0, 0, 0, .5), 0 4px 16px rgba(0, 0, 0, .3);
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -249,3 +270,50 @@ tr.flash td { animation: flash 1.5s ease-out; }
 .device-pick .hint { margin: 0; }
 .user-rights { margin-top: 4px; }
 .modal input:disabled { background: var(--surface-2); color: var(--muted); cursor: not-allowed; }
+
+/* Sélecteur de thème */
+.theme-switch { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.theme-switch button { font: inherit; font-size: 14px; font-weight: 600; line-height: 1; width: 30px; height: 28px; border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0; }
+.theme-switch button + button { border-left: 1px solid var(--border); }
+.theme-switch button:hover { background: var(--surface-2); color: var(--text); }
+.theme-switch button[aria-pressed="true"] { background: color-mix(in srgb, var(--primary) 18%, transparent); color: var(--primary); }
+.theme-switch button:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.login-theme { position: fixed; top: 12px; right: 12px; }
+
+/* Logo selon le thème effectif */
+.logo-dark { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .logo-light { display: none; }
+  :root:not([data-theme="light"]) .logo-dark { display: block; }
+}
+:root[data-theme="dark"] .logo-light { display: none; }
+:root[data-theme="dark"] .logo-dark { display: block; }
+
+/* Thème sombre : composants */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .modal::backdrop { background: rgba(0, 0, 0, .65); } }
+:root[data-theme="dark"] .modal::backdrop { background: rgba(0, 0, 0, .65); }
+.toast.error { background: #b91c1c; color: #fff; }
+.leaflet-container .leaflet-popup-content-wrapper,
+.leaflet-container .leaflet-popup-tip { background: var(--surface); color: var(--text); }
+.leaflet-container a { color: var(--primary); }
+.leaflet-bar a, .leaflet-control-layers { background-color: var(--surface); color: var(--text); border-color: var(--border); }
+.leaflet-bar a:hover { background-color: var(--surface-2); }
+.leaflet-control-attribution { background: color-mix(in srgb, var(--surface) 80%, transparent) !important; color: var(--muted); }
+.leaflet-control-layers-separator { border-top-color: var(--border); }
+input[type=checkbox], input[type=range], input[type=radio] { accent-color: var(--primary); }
+::placeholder { color: var(--muted); opacity: .85; }
+* { scrollbar-color: var(--border) transparent; }
+
+/* Filtre des tuiles de plan (OSM) en sombre ; satellite inchangé */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .map.basemap-plan .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.95) contrast(.9); }
+}
+:root[data-theme="dark"] .map.basemap-plan .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.95) contrast(.9); }
+
+.page a:not(.btn), .roles-help a { color: var(--primary); }
+@media (max-width: 900px) {
+  .topbar { flex-wrap: wrap; height: auto; padding: 8px 12px; row-gap: 6px; }
+  .brand { order: 1; }
+  .user-box { order: 2; margin-left: auto; }
+  #nav { order: 3; flex: 1 0 100%; }
+}

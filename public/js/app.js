@@ -94,6 +94,23 @@
     $('#login-screen').classList.remove('hidden');
   }
 
+  /* Thème : auto / clair / sombre (clé tl_theme) */
+  function currentTheme() {
+    try { const t = localStorage.getItem('tl_theme'); if (t === 'light' || t === 'dark') return t; } catch { /* ignoré */ }
+    return 'auto';
+  }
+  function applyTheme(choice) {
+    if (choice === 'light' || choice === 'dark') document.documentElement.setAttribute('data-theme', choice);
+    else document.documentElement.removeAttribute('data-theme');
+    $$('[data-theme-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themeChoice === choice)));
+  }
+  $$('[data-theme-choice]').forEach((b) => b.addEventListener('click', () => {
+    const choice = b.dataset.themeChoice;
+    try { if (choice === 'auto') localStorage.removeItem('tl_theme'); else localStorage.setItem('tl_theme', choice); } catch { /* ignoré */ }
+    applyTheme(choice);
+  }));
+  applyTheme(currentTheme());
+
   $('#login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
@@ -233,7 +250,12 @@
     try { saved = localStorage.getItem('tl_basemap'); } catch { /* stockage indisponible */ }
     (layers[saved] || layers['OpenStreetMap']).addTo(state.map);
     L.control.layers(layers, null, { position: 'topright' }).addTo(state.map);
-    state.map.on('baselayerchange', (e) => { try { localStorage.setItem('tl_basemap', e.name); } catch { /* ignoré */ } });
+    const setBasemapClass = (name) => $('#map').classList.toggle('basemap-plan', !/satellite/i.test(name || ''));
+    setBasemapClass(layers[saved] ? saved : 'OpenStreetMap');
+    state.map.on('baselayerchange', (e) => {
+      setBasemapClass(e.name);
+      try { localStorage.setItem('tl_basemap', e.name); } catch { /* ignoré */ }
+    });
     state.historyLayer = L.layerGroup().addTo(state.map);
   }
 
