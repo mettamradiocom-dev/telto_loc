@@ -10,6 +10,7 @@ Serveur de géolocalisation pour trackers **Teltonika FMM920** (et autres FMx co
 - Affichage des **éléments IO** : contact, mouvement, tensions, signal GSM, odomètre…
 - **Commandes** à distance (`getgps`, `getinfo`, `setdigout`, `cpureset`…) avec suivi des réponses
 - **Multi-utilisateurs** : un administrateur, et des utilisateurs à permissions cochables avec accès par tracker
+- **Sécurité de connexion** : double authentification (TOTP, Google Authenticator, Microsoft Authenticator…) obligatoire pour tous les comptes, limite des essais de connexion, déconnexion automatique
 - Interface web en **HTTP et HTTPS** (certificat auto-signé généré automatiquement, ou certificat Let's Encrypt)
 - Base **SQLite** intégrée (aucun serveur de base de données à installer)
 
@@ -37,7 +38,7 @@ Les réglages se font dans un fichier `.env` à la racine (copier `.env.example`
 
 Au premier démarrage, un compte `admin` est créé et son mot de passe est affiché dans la console
 (ou fixé via `ADMIN_PASSWORD`). Interface : `http://<serveur>:8080` et `https://<serveur>:8443`
-(voir la section [HTTPS](#https)).
+(voir la section [HTTPS](#https)). À la première connexion, la double authentification est à configurer (voir la section Connexion plus bas).
 
 Ports par défaut :
 
@@ -65,6 +66,16 @@ npm run reset-password
 Un nouveau mot de passe est généré pour `admin` (le compte est recréé s'il n'existe plus). Variantes :
 `npm run reset-password -- admin MonNouveauMotDePasse` pour le choisir, `npm run reset-password -- --list`
 pour lister les comptes. `ADMIN_PASSWORD` n'est utilisé qu'au tout premier démarrage.
+
+Téléphone perdu (plus de code ni de code de secours) : `npm run reset-password -- <compte> <mot de passe> --reset-2fa`,
+ou `npm run reset-password -- --reset-2fa <compte>` seul. La double authentification du compte est désactivée et sera
+à reconfigurer à sa prochaine connexion (ses sessions sont fermées).
+
+Compte ou adresse IP bloqués après trop d'essais de connexion : `npm run reset-password -- --unlock <compte>` ou
+`npm run reset-password -- --unlock <adresse IP>`. `--list` affiche aussi l'état de la double authentification et les blocages.
+
+Sous Windows, `reinitialiser-mot-de-passe.cmd` transmet ses arguments au script, par exemple
+`reinitialiser-mot-de-passe.cmd --unlock jean` ou `reinitialiser-mot-de-passe.cmd --list`.
 
 ### Vérifier et ouvrir les ports
 
@@ -117,6 +128,64 @@ Copier ce fichier en `.env` à la racine : il est chargé au démarrage (les var
 En production, soit utiliser le HTTPS intégré (section ci-dessous), soit placer l'interface web derrière un
 reverse proxy HTTPS (Nginx, Caddy, Traefik) et définir `SECURE_COOKIES=true`. Le proxy doit transmettre les
 WebSocket (`/ws`).
+
+## Connexion, double authentification et déconnexion
+
+### Double authentification (obligatoire)
+
+La double authentification par application TOTP (RFC 6238 : Google Authenticator, Microsoft Authenticator, FreeOTP, Aegis…)
+est **obligatoire pour tous les comptes**, y compris ceux qui existaient avant la mise à jour. Elle se configure à la
+connexion suivante, après le mot de passe :
+
+1. Installer une application d'authentification sur le téléphone.
+2. Scanner le **QR code** affiché, ou saisir la **clé manuelle** (paramètres par défaut : 6 chiffres, 30 secondes, SHA-1).
+3. Saisir le **code à 6 chiffres** affiché par l'application, pour confirmer.
+4. Enregistrer les **10 codes de secours** : les copier, les télécharger (fichier `.txt`) ou les imprimer. Chacun ne
+   sert qu'une fois ; ils sont affichés une seule fois. Il faut cocher « J'ai conservé mes codes de secours » pour continuer.
+
+Connexions suivantes : mot de passe, puis **code à 6 chiffres** de l'application ou **un code de secours**
+(format `xxxx-xxxx`). Le code de l'application ne peut servir qu'une fois. L'heure du téléphone doit être juste
+(synchronisation automatique conseillée) : une tolérance d'un pas de 30 secondes est acceptée.
+
+Paramètres → **Double authentification** :
+
+- nombre de codes de secours restants ;
+- **Nouveaux codes de secours** : exige le code actuel et invalide les anciens ;
+- **Changer de téléphone / d'application** : mot de passe et code actuel (ou code de secours), puis code du nouvel
+  authentificateur ; le secret est remplacé et de nouveaux codes de secours sont générés.
+
+Page **Utilisateurs** (administrateur) : état 2FA de chaque compte, bouton **Réinitialiser la 2FA** (téléphone perdu
+sans code de secours : le compte reconfigure son application à sa prochaine connexion, ses sessions sont fermées) et
+**Débloquer** (blocage de connexion en cours).
+
+Une session ouverte avant la mise à jour est refusée (API et temps réel) tant que la 2FA n'est pas configurée : il
+faut se reconnecter.
+
+### Limite des essais de connexion
+
+- Chaque échec (mot de passe ou code de double authentification) est compté **par compte et par adresse IP**.
+- Au bout de `LOGIN_MAX_ATTEMPTS` échecs (5 par défaut), le compte et l'adresse sont bloqués pendant
+  `LOGIN_LOCK_MINUTES` minutes (15 par défaut) : la réponse est « Trop de tentatives » (HTTP 429).
+- Une connexion réussie remet les compteurs à zéro. Les échecs plus anciens que la durée de blocage sont oubliés.
+- La page **Connexions** affiche les entrées **Échec de connexion web** et **Connexion bloquée** (sans mot de passe
+  ni code). Un administrateur peut lever le blocage avec **Débloquer**, depuis cette page ou depuis Utilisateurs.
+- Derrière un reverse proxy installé sur la même machine (Caddy, par exemple), l'adresse réelle du client est lue dans
+  l'en-tête `X-Forwarded-For`, uniquement si la connexion vient de `127.0.0.1` ou `::1`. Un en-tête venant d'ailleurs
+  est ignoré, pour qu'il ne puisse pas contourner la limite.
+
+### Déconnexion automatique
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `PAGE_CLOSE_LOGOUT_SECONDS` | `120` | Délai après la fermeture du dernier onglet (ou une coupure réseau, un PC éteint). `0` = désactivé |
+| `IDLE_TIMEOUT_MINUTES` | `30` | Durée sans action (clic, touche, molette, toucher), page ouverte ou non. `0` = désactivé |
+| `SESSION_TTL_HOURS` | `168` | Durée maximale absolue d'une session, quelle que soit l'activité |
+
+- **Fermeture** : la session est supprimée environ 2 minutes après la fermeture du dernier onglet. Un rechargement de
+  page ne déconnecte pas.
+- **Inactivité** : une minute avant la déconnexion, un avertissement propose **Rester connecté**. L'état est synchronisé
+  entre les onglets ouverts. Les rafraîchissements automatiques et la répétition des commandes ne comptent pas comme activité.
+- Le cookie de session n'a pas de date d'expiration : il disparaît à la fermeture du navigateur.
 
 ## HTTPS
 
@@ -174,6 +243,32 @@ automatiquement lors d'un renouvellement, sans redémarrer le serveur.
 - **Reverse proxy** : si HTTPS est déjà terminé par un proxy, laisser `HTTPS_ENABLED=false` (ou ne pas exposer
   le port 8443) et garder `SECURE_COOKIES=true`.
 
+## Derrière Caddy (reverse proxy)
+
+Caddy peut terminer le HTTPS à la place du serveur, avec un certificat Let's Encrypt automatique. Exemple de `Caddyfile`
+(à remplacer par votre nom de domaine) :
+
+```
+tracking.mondomaine.fr {
+    encode gzip
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+- Caddy obtient et renouvelle le certificat seul (les ports 80 et 443 doivent être joignables depuis Internet).
+- Le WebSocket (`/ws`) est transmis automatiquement.
+- Dans `.env`, mettre `SECURE_COOKIES=true` (cookie de session marqué `Secure`).
+- Ensuite, on peut mettre `HTTPS_ENABLED=false` (Caddy assure le HTTPS) et fermer les ports 8080 et 8443 depuis l'extérieur.
+  Le port 443 (et 80 pour Let's Encrypt) doit rester ouvert vers Caddy, et 5027 TCP et UDP doit rester ouvert pour les trackers.
+- HSTS (`header Strict-Transport-Security "max-age=31536000"` dans le bloc du site) n'est à ajouter qu'une fois les
+  accès directs en HTTP et HTTPS abandonnés : le navigateur ne pourra plus s'y connecter pendant la durée indiquée.
+- Vérifier puis recharger la configuration sans interrompre le service :
+
+```bash
+caddy validate --config <chemin/du/Caddyfile>
+caddy reload --config <chemin/du/Caddyfile>
+```
+
 ## Mise en service d'un FMM920
 
 1. Dans **Teltonika Configurator** → **GPRS** : APN de la carte SIM, puis **Server Settings** :
@@ -194,6 +289,8 @@ regroupées avec un compteur, avec les premiers octets reçus pour le diagnostic
 transport et cause ; conservation `FAILURE_RETENTION_DAYS` (30 jours par défaut, 5 000 lignes max.).
 Une connexion TCP qui n'envoie pas son IMEI dans les 30 s est fermée.
 Si le codec reçu diffère de celui de la fiche, les données sont tout de même décodées et un ⚠ est affiché.
+Les échecs de connexion web (« Échec de connexion web ») et les blocages (« Connexion bloquée ») y figurent aussi ;
+un administrateur les débloque avec le bouton « Débloquer ».
 
 Configuration à distance par SMS (deux espaces au début si aucun identifiant SMS n'est défini) :
 
@@ -298,10 +395,18 @@ Options : `--host`, `--port`, `--transport tcp|udp`, `--codec 8|8E|16`, `--imei`
 npm test
 ```
 
-Les tests sont dans `test/codec.test.js` (décodage des trames d'exemple de la documentation officielle
-Teltonika : Codec 8, 8E, 16, 12, UDP), `test/integration.test.js` (chaîne complète : API, réception TCP/UDP,
-commandes, refus de protocole) `test/permissions.test.js` (rôles, permissions et accès par tracker) et `test/https.test.js` (HTTPS : génération
-et chargement des certificats, HTTP et HTTPS en parallèle). Au total, 19 tests.
+Au total, 51 tests, dans `test/` :
+
+- `codec.test.js` : décodage des trames d'exemple de la documentation officielle Teltonika (Codec 8, 8E, 16, 12, UDP) ;
+- `integration.test.js` : chaîne complète (API, réception TCP/UDP, commandes, refus de protocole) ;
+- `permissions.test.js` : rôles, permissions et accès par tracker ;
+- `https.test.js` : génération et chargement des certificats, HTTP et HTTPS en parallèle ;
+- `qr.test.js` : générateur de QR code (configuration de la 2FA) ;
+- `totp.test.js` : codes TOTP, fenêtre de tolérance, anti-rejeu ;
+- `twofactor.test.js` : configuration, codes de secours, challenges, limite des essais ;
+- `session-timeout.test.js` : fermeture de page et inactivité.
+
+Les tests qui se connectent utilisent `test/helpers/login.js` (mot de passe, puis configuration de la 2FA ou code TOTP calculé).
 
 ## API REST (résumé)
 
@@ -322,8 +427,21 @@ Authentification par cookie de session (`POST /api/auth/login`).
 | GET / DELETE | `/api/connection-failures?hours=&kind=&transport=` | Permission `view_failures` |
 | GET / POST / PUT / DELETE | `/api/users` | Administrateur |
 | GET | `/api/server` | Authentifié |
+| POST | `/api/auth/login` | Public : étape 1 (mot de passe) → `{ step: 'totp' }` ou `{ step: 'setup', secret, otpauthUrl }`, plus un `challenge` |
+| POST | `/api/auth/login/totp` | Public : étape 2 (code TOTP ou code de secours) → session |
+| POST | `/api/auth/login/setup` | Public : étape 2 de la première configuration → session et 10 codes de secours |
+| POST | `/api/auth/logout` | Public |
+| GET | `/api/auth/me` | Authentifié |
+| POST | `/api/auth/password` | Authentifié (mot de passe actuel requis) |
+| GET | `/api/auth/2fa` | Authentifié : état de la 2FA et codes de secours restants |
+| POST | `/api/auth/2fa/recovery-codes` | Authentifié : nouveaux codes de secours (code TOTP actuel requis) |
+| POST | `/api/auth/2fa/reconfigure` | Authentifié : étape 1 du changement d'application (mot de passe et code actuel) |
+| POST | `/api/auth/2fa/reconfigure/confirm` | Authentifié : étape 2 (code du nouvel authentificateur) |
+| POST | `/api/users/:id/reset-2fa` | Administrateur |
+| POST | `/api/users/:id/unlock` | Administrateur |
+| POST | `/api/connection-failures/:id/unlock` | Administrateur |
 
-Temps réel : WebSocket `/ws` (messages `device`, `command`, `snapshot`, `deviceDeleted`, `failure`).
+Temps réel : WebSocket `/ws` (messages `device`, `command`, `snapshot`, `deviceDeleted`, `failure`, `logout`). Le client envoie `activity` lors des actions de l'utilisateur. La connexion WebSocket exige une session dont la 2FA est configurée.
 
 ## Structure
 
@@ -335,6 +453,10 @@ src/
   db.js                 schéma SQLite
   deviceManager.js      stockage des positions, file de commandes, état des liaisons
   failureLog.js         journal des connexions échouées
+  loginGuard.js         limite des essais de connexion (compte et adresse IP)
+  totp.js               mots de passe à usage unique (TOTP, RFC 6238)
+  twoFactor.js          double authentification : challenges, codes de secours
+  sessionTimeout.js     déconnexion automatique (onglet fermé, inactivité)
   teltonika/
     codec.js            décodage/encodage Codec 8, 8E, 16, 12 (TCP et UDP)
     crc.js              CRC-16/IBM
@@ -344,5 +466,5 @@ src/
   tls/                  certificats HTTPS (chargement, génération auto-signée)
 public/                 interface web (HTML/CSS/JS, Leaflet)
 scripts/simulator.js    simulateur de boîtier
-test/                   tests (dont https.test.js)
+test/                   tests node:test et helper test/helpers/login.js
 ```
