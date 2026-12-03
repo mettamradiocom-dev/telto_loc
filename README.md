@@ -153,6 +153,33 @@ Configuration à distance par SMS (deux espaces au début si aucun identifiant S
 Les commandes sont transmises une par une ; sans réponse au bout de `COMMAND_TIMEOUT_SECONDS`,
 elles passent en « Sans réponse ».
 
+### Envoi répété d'une commande
+
+Sur la carte, cliquer sur un matériel → onglet **Commandes** → bloc **Répéter automatiquement**
+(réservé aux rôles Opérateur et Administrateur).
+
+- **Commande** : `getrecord` (par défaut) ou `getgps`.
+- **Intervalle** : 30 s, 1 min (par défaut), 2 min ou 5 min.
+
+Cocher la case lance un premier envoi immédiat, puis un compteur affiche le nombre d'envois et le délai
+avant le prochain.
+
+| Commande | Effet |
+|---|---|
+| `getrecord` | Le boîtier envoie immédiatement un enregistrement de position, stocké et affiché sur la carte. C'est la commande à utiliser pour tester l'actualisation de la carte. |
+| `getgps` | Le boîtier répond par du texte (ex. `GPS:1 Sat:10 Lat:… Long:…`) visible dans l'historique des commandes. La carte ne bouge pas. |
+
+La répétition tourne dans le navigateur, et non sur le serveur. Elle s'arrête si l'on décoche la case, si
+l'on change de matériel, si l'on ferme le panneau ou si l'on quitte la page. Si la commande précédente n'a
+pas encore de réponse, l'envoi est sauté (pas d'empilement) et le compteur l'indique. Si le boîtier n'est
+pas connecté, un ⚠ l'indique et la commande attend sa prochaine connexion.
+
+Dépannage : si la position ne change pas, vérifier la réponse de `getgps`. `GPS:0 Sat:0` signifie qu'aucun
+satellite n'est capté (boîtier à l'intérieur ou juste allumé) : le placer à l'extérieur, ciel dégagé,
+pendant quelques minutes.
+
+Sans boîtier, le simulateur (ci-dessous) envoie une position lorsqu'il reçoit `getrecord`.
+
 ## Simulateur
 
 Pour tester sans boîtier physique :
