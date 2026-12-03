@@ -74,6 +74,8 @@ function Get-Setting($Key, $Default) {
     return $Default
 }
 $httpPort = [int](Get-Setting "HTTP_PORT" 8080)
+$httpsPort = [int](Get-Setting "HTTPS_PORT" 8443)
+$httpsEnabled = (Get-Setting "HTTPS_ENABLED" "true") -ne "false"
 $tcpPort  = [int](Get-Setting "TCP_PORT" 5027)
 $udpPort  = [int](Get-Setting "UDP_PORT" 5027)
 if (-not (Test-Path (Join-Path $Root ".env"))) {
@@ -92,15 +94,21 @@ if ($busy) {
 
 # --- 5. Ouverture du navigateur quand le serveur repond ------------------
 $browserJob = $null
+$openPort = $httpPort
+$openUrl = "http://localhost:$httpPort"
+if ($httpsEnabled) {
+    $openPort = $httpsPort
+    $openUrl = "https://localhost:$httpsPort"
+}
 if (-not $NoBrowser) {
-    $browserJob = Start-Job -ArgumentList $httpPort -ScriptBlock {
-        param($port)
+    $browserJob = Start-Job -ArgumentList $openPort, $openUrl -ScriptBlock {
+        param($port, $url)
         for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Seconds 1
             $client = New-Object System.Net.Sockets.TcpClient
             try {
                 $client.Connect("127.0.0.1", $port)
-                Start-Process "http://localhost:$port"
+                Start-Process $url
                 return
             } catch {
             } finally {
@@ -113,6 +121,10 @@ if (-not $NoBrowser) {
 # --- 6. Lancement --------------------------------------------------------
 Write-Host ""
 Info "Interface web   : http://localhost:$httpPort"
+if ($httpsEnabled) {
+    Info "Interface HTTPS : https://localhost:$httpsPort"
+    Write-Host "Certificat auto-signe : l'avertissement du navigateur est normal (Avance, puis Continuer)." -ForegroundColor Yellow
+}
 Info "Boitiers        : port $tcpPort (TCP) et $udpPort (UDP)"
 Write-Host "Au premier demarrage, le mot de passe 'admin' s'affiche ci-dessous."
 Write-Host "Arreter le serveur : Ctrl+C" -ForegroundColor DarkGray

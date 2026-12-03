@@ -3,7 +3,8 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\check-ports.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\check-ports.ps1 -Target gps.mondomaine.fr
 #
-# Les ports sont lus dans .env (HTTP_PORT, TCP_PORT, UDP_PORT), sinon 8080 / 5027 / 5027.
+# Les ports sont lus dans .env (HTTP_PORT, HTTPS_PORT, TCP_PORT, UDP_PORT), sinon 8080 / 8443 / 5027 / 5027.
+# Le port HTTPS n'est traite que si HTTPS_ENABLED n'est pas false.
 
 param([string]$Target = "127.0.0.1")
 
@@ -21,6 +22,8 @@ function Get-EnvValue($Key, $Default) {
 }
 
 $HttpPort = [int](Get-EnvValue "HTTP_PORT" 8080)
+$HttpsPort = [int](Get-EnvValue "HTTPS_PORT" 8443)
+$HttpsEnabled = (Get-EnvValue "HTTPS_ENABLED" "true") -ne "false"
 $TcpPort  = [int](Get-EnvValue "TCP_PORT" 5027)
 $UdpPort  = [int](Get-EnvValue "UDP_PORT" 5027)
 $script:Failed = $false
@@ -34,6 +37,9 @@ $Ports = @(
     @{ Proto = "TCP"; Port = $TcpPort;  Label = "Teltonika TCP" },
     @{ Proto = "UDP"; Port = $UdpPort;  Label = "Teltonika UDP" }
 )
+if ($HttpsEnabled) {
+    $Ports = @(@{ Proto = "TCP"; Port = $HttpsPort; Label = "Interface web HTTPS" }) + $Ports
+}
 
 Write-Host "MAirTrack - verification des ports" -ForegroundColor Cyan
 

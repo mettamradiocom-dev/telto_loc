@@ -3,7 +3,8 @@
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\open-ports.ps1
 #
-# Les ports sont lus dans .env (HTTP_PORT, TCP_PORT, UDP_PORT), sinon 8080 / 5027 / 5027.
+# Les ports sont lus dans .env (HTTP_PORT, HTTPS_PORT, TCP_PORT, UDP_PORT), sinon 8080 / 8443 / 5027 / 5027.
+# Le port HTTPS n'est traite que si HTTPS_ENABLED n'est pas false.
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -32,6 +33,9 @@ $Ports = @(
     @{ Proto = "TCP"; Port = [int](Get-EnvValue "TCP_PORT" 5027);  Name = "MAirTrack - Teltonika TCP" },
     @{ Proto = "UDP"; Port = [int](Get-EnvValue "UDP_PORT" 5027);  Name = "MAirTrack - Teltonika UDP" }
 )
+if ((Get-EnvValue "HTTPS_ENABLED" "true") -ne "false") {
+    $Ports = @(@{ Proto = "TCP"; Port = [int](Get-EnvValue "HTTPS_PORT" 8443); Name = "MAirTrack - HTTPS" }) + $Ports
+}
 
 foreach ($p in $Ports) {
     $existing = Get-NetFirewallRule -DisplayName $p.Name -ErrorAction SilentlyContinue

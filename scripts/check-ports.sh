@@ -4,7 +4,8 @@
 #   ./scripts/check-ports.sh                    vérification locale
 #   ./scripts/check-ports.sh gps.mondomaine.fr  + test de connexion vers cette adresse
 #
-# Les ports sont lus dans .env (HTTP_PORT, TCP_PORT, UDP_PORT), sinon 8080 / 5027 / 5027.
+# Les ports sont lus dans .env (HTTP_PORT, HTTPS_PORT, TCP_PORT, UDP_PORT), sinon 8080 / 8443 / 5027 / 5027.
+# Le port HTTPS n'est contrôlé que si HTTPS_ENABLED n'est pas « false ».
 # Lancer avec sudo pour voir les règles du pare-feu et le nom des processus.
 
 set -u
@@ -21,6 +22,8 @@ env_value() {
 }
 
 HTTP_PORT="$(env_value HTTP_PORT 8080)"
+HTTPS_PORT="$(env_value HTTPS_PORT 8443)"
+HTTPS_ENABLED="$(env_value HTTPS_ENABLED true)"
 TCP_PORT="$(env_value TCP_PORT 5027)"
 UDP_PORT="$(env_value UDP_PORT 5027)"
 TCP_ENABLED="$(env_value TCP_ENABLED true)"
@@ -33,12 +36,15 @@ warn() { echo "  ${Y}!${N} $*"; }
 FAILED=0
 
 # Liste des ports à contrôler : "proto port libellé"
+HTTPS_ENABLED_TXT=""
+[ "$HTTPS_ENABLED" != "false" ] && HTTPS_ENABLED_TXT=" · HTTPS ${HTTPS_PORT}/tcp"
 PORTS=("tcp $HTTP_PORT Interface web")
+[ "$HTTPS_ENABLED" != "false" ] && PORTS+=("tcp $HTTPS_PORT Interface web HTTPS")
 [ "$TCP_ENABLED" != "false" ] && PORTS+=("tcp $TCP_PORT Teltonika TCP")
 [ "$UDP_ENABLED" != "false" ] && PORTS+=("udp $UDP_PORT Teltonika UDP")
 
 echo "${B}MAirTrack — vérification des ports${N}"
-echo "  Web ${HTTP_PORT}/tcp · Teltonika ${TCP_PORT}/tcp · ${UDP_PORT}/udp"
+echo "  Web ${HTTP_PORT}/tcp${HTTPS_ENABLED_TXT} · Teltonika ${TCP_PORT}/tcp · ${UDP_PORT}/udp"
 
 # ------------------------------------------------------------------
 echo
@@ -72,7 +78,7 @@ for entry in "${PORTS[@]}"; do
     proc="$(grep -o 'users:(("[^"]*"' <<<"$line" | cut -d'"' -f2)"
     addr="$(awk '{print $4}' <<<"$line")"
     ok "$label : $port/$proto en écoute sur $addr${proc:+ (processus : $proc)}"
-    case "$addr" in 127.*|\[::1\]*|localhost*) warn "  écoute uniquement en local : mettre HTTP_HOST / TRACKER_HOST à 0.0.0.0";; esac
+    case "$addr" in 127.*|\[::1\]*|localhost*) warn "  écoute uniquement en local : mettre HTTP_HOST / HTTPS_HOST / TRACKER_HOST à 0.0.0.0";; esac
   else
     ko "$label : rien n'écoute sur $port/$proto (le serveur est-il lancé ? « npm start »)"
   fi
@@ -126,6 +132,11 @@ if tcp_connect "$target" "$HTTP_PORT"; then
   else ok "Port $HTTP_PORT/tcp joignable sur $target${code:+ (HTTP $code)}"; fi
 else
   ko "Port $HTTP_PORT/tcp injoignable sur $target"
+fi
+if [ "$HTTPS_ENABLED" != "false" ]; then
+  if tcp_connect "$target" "$HTTPS_PORT"; then
+    ok "Interface web HTTPS joignable sur https://$target:$HTTPS_PORT (certificat auto-signé : avertissement normal dans le navigateur)"
+  else ko "Port HTTPS $HTTPS_PORT/tcp injoignable sur $target"; fi
 fi
 if [ "$TCP_ENABLED" != "false" ]; then
   if tcp_connect "$target" "$TCP_PORT"; then ok "Port Teltonika $TCP_PORT/tcp joignable sur $target"
