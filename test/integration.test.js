@@ -10,7 +10,7 @@ const { start } = require('../src/index');
 
 const cfg = {
   ...require('../src/config'),
-  httpHost: '127.0.0.1', httpPort: 0, trackerHost: '127.0.0.1', tcpPort: 0, udpPort: 0,
+  httpHost: '127.0.0.1', httpPort: 0, httpsHost: '127.0.0.1', httpsPort: 0, trackerHost: '127.0.0.1', tcpPort: 0, udpPort: 0,
   dbPath: ':memory:', adminUsername: 'admin', adminPassword: 'motdepasse-test',
 };
 

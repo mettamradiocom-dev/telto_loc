@@ -11,6 +11,10 @@ const { PERMISSION_COLUMNS } = require('./db');
 const ROLES = ['admin', 'user'];
 const PERMISSIONS = [...PERMISSION_COLUMNS]; // edit_devices, send_commands, manage_devices, view_failures, all_devices
 const COOKIE = 'tl_session';
+// Cookie des connexions HTTPS directes (Secure). Nom distinct : les cookies ne dépendent pas du port,
+// et un navigateur refuse qu'une page HTTP remplace un cookie Secure de même nom ; sans cela, une
+// connexion en HTTPS empêcherait ensuite toute connexion en HTTP sur le même hôte.
+const SECURE_COOKIE = '__Host-tl_session';
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16);
@@ -106,7 +110,13 @@ function createAuth(db, config) {
     return sessionUserFromRow(row);
   }
 
-  const tokenFromRequest = (req) => parseCookies(req.headers.cookie)[COOKIE] || null;
+  /** Requête reçue directement en TLS (serveur HTTPS) : cookie Secure. */
+  const isTls = (req) => Boolean(req?.socket?.encrypted);
+  const tokenFromRequest = (req) => {
+    const cookies = parseCookies(req.headers.cookie);
+    // En HTTPS, le cookie Secure est prioritaire ; celui posé en HTTP reste accepté
+    return (isTls(req) && cookies[SECURE_COOKIE]) || cookies[COOKIE] || null;
+  };
 
   function userFromRequest(req) {
     return userFromToken(tokenFromRequest(req));
@@ -132,20 +142,27 @@ function createAuth(db, config) {
     }
   }
 
+  /**
+   * Pose le cookie de session. En HTTPS direct : cookie Secure « __Host-tl_session » ; en HTTP :
+   * « tl_session », avec Secure seulement si SECURE_COOKIES=true (reverse proxy HTTPS).
+   */
   function setCookie(res, token) {
+    const tlsReq = isTls(res.req);
     const parts = [
-      `${COOKIE}=${encodeURIComponent(token)}`,
+      `${tlsReq ? SECURE_COOKIE : COOKIE}=${encodeURIComponent(token)}`,
       'Path=/',
       'HttpOnly',
       'SameSite=Strict',
       `Max-Age=${Math.floor(ttlMs / 1000)}`,
     ];
-    if (config.secureCookies) parts.push('Secure');
+    if (tlsReq || config.secureCookies) parts.push('Secure');
     res.setHeader('Set-Cookie', parts.join('; '));
   }
 
   function clearCookie(res) {
-    res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
+    const expired = (name, secure) => `${name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure ? '; Secure' : ''}`;
+    if (isTls(res.req)) res.setHeader('Set-Cookie', [expired(SECURE_COOKIE, true), expired(COOKIE, config.secureCookies)]);
+    else res.setHeader('Set-Cookie', expired(COOKIE, config.secureCookies));
   }
 
   /**

@@ -8,12 +8,25 @@ const path = require('node:path');
 const envFile = process.env.ENV_FILE || path.join(__dirname, '..', '.env');
 if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
 
-const bool = (v, d) => (v === undefined ? d : ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase()));
+const bool = (v, d) => (v === undefined || v === '' ? d : ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase()));
 const int = (v, d) => (v === undefined || v === '' ? d : parseInt(v, 10));
 
+const root = path.join(__dirname, '..');
+// Un chemin relatif est résolu depuis la racine du projet (et non le dossier courant) ; vide = non renseigné
+const filePath = (v) => (v ? path.resolve(root, v) : '');
+const httpHost = process.env.HTTP_HOST || '0.0.0.0';
+
 module.exports = {
-  httpHost: process.env.HTTP_HOST || '0.0.0.0',
+  httpHost,
   httpPort: int(process.env.HTTP_PORT, 8080),
+
+  // HTTPS en parallèle du HTTP (pas de redirection). Sans HTTPS_CERT / HTTPS_KEY, un certificat
+  // auto-signé est généré dans data/certs (à côté de la base).
+  httpsEnabled: bool(process.env.HTTPS_ENABLED, true),
+  httpsHost: process.env.HTTPS_HOST || httpHost,
+  httpsPort: int(process.env.HTTPS_PORT, 8443),
+  httpsCert: filePath(process.env.HTTPS_CERT),
+  httpsKey: filePath(process.env.HTTPS_KEY),
 
   tcpEnabled: bool(process.env.TCP_ENABLED, true),
   tcpPort: int(process.env.TCP_PORT, 5027),
@@ -24,10 +37,9 @@ module.exports = {
   // Adresse publique à saisir dans le configurateur Teltonika (affichage seulement)
   publicHost: process.env.PUBLIC_HOST || '',
 
-  // Un chemin relatif est résolu depuis la racine du projet (et non le dossier courant)
   dbPath: process.env.DB_PATH === ':memory:'
     ? ':memory:'
-    : path.resolve(path.join(__dirname, '..'), process.env.DB_PATH || path.join('data', 'telto_loc.db')),
+    : path.resolve(root, process.env.DB_PATH || path.join('data', 'telto_loc.db')),
 
   adminUsername: process.env.ADMIN_USERNAME || 'admin',
   adminPassword: process.env.ADMIN_PASSWORD || '',

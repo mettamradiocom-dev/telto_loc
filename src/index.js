@@ -12,6 +12,7 @@ const { DeviceManager } = require('./deviceManager');
 const { createApi } = require('./api');
 const { startTcpServer } = require('./teltonika/tcpServer');
 const { startUdpServer } = require('./teltonika/udpServer');
+const { startHttpsServer } = require('./tls/httpsServer');
 
 const ts = () => new Date().toISOString();
 const log = {
@@ -52,12 +53,15 @@ function start(cfg = config) {
   app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html' }));
 
   const server = http.createServer(app);
+  // HTTPS en parallèle (même application, même WebSocket) ; null si désactivé ou en erreur
+  const httpsCtl = startHttpsServer(app, cfg, log);
 
   /* ---------------- WebSocket temps réel ---------------- */
   // Chaque client ne reçoit que ce que ses droits lui permettent de voir. Les droits sont
   // mis en cache sur la connexion et relus à chaque modification (auth.changed()) et chaque minute.
+  // Même gestionnaire pour ws:// (HTTP) et wss:// (HTTPS).
   const wss = new WebSocketServer({ noServer: true });
-  server.on('upgrade', (req, socket, head) => {
+  const onUpgrade = (req, socket, head) => {
     if (!req.url.startsWith('/ws')) return socket.destroy();
     const token = auth.tokenFromRequest(req);
     const user = auth.userFromToken(token);
@@ -73,7 +77,9 @@ function start(cfg = config) {
       ws.on('pong', () => { ws.isAlive = true; });
       wss.emit('connection', ws, req);
     });
-  });
+  };
+  server.on('upgrade', onUpgrade);
+  if (httpsCtl) httpsCtl.server.on('upgrade', onUpgrade);
 
   const accessKey = (user, access) => JSON.stringify([user.role, user.permissions,
     access.all ? 'all' : [...access.ids].sort((a, b) => a - b)]);
@@ -168,12 +174,13 @@ function start(cfg = config) {
     manager.close();
     for (const ws of wss.clients) ws.terminate();
     server.close();
+    if (httpsCtl) httpsCtl.close();
     if (tcp) tcp.closeAll();
     if (udp) udp.close();
     db.close();
   };
 
-  return { app, server, db, manager, tcp, udp, stop };
+  return { app, server, https: httpsCtl ? httpsCtl.server : null, httpsControl: httpsCtl, db, manager, tcp, udp, stop };
 }
 
 if (require.main === module) {
