@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Telto Loc — Géolocalisation Teltonika</title>
+  <title>MAirTrack — Géolocalisation</title>
+  <link rel="icon" type="image/svg+xml" href="img/favicon.svg">
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="css/style.css">
 </head>
@@ -11,7 +12,7 @@
   <!-- Écran de connexion -->
   <div id="login-screen" class="login-screen hidden">
     <form id="login-form" class="login-card">
-      <h1><span class="logo-dot"></span> Telto Loc</h1>
+      <h1><picture><source srcset="img/logo-dark.svg" media="(prefers-color-scheme: dark)"><img src="img/logo.svg" alt="MAirTrack" class="logo logo-login"></picture></h1>
       <p class="muted">Géolocalisation des trackers Teltonika</p>
       <label>Identifiant <input name="username" autocomplete="username" required autofocus></label>
       <label>Mot de passe <input name="password" type="password" autocomplete="current-password" required></label>
@@ -23,12 +24,12 @@
   <!-- Application -->
   <div id="app" class="app hidden">
     <header class="topbar">
-      <div class="brand"><span class="logo-dot"></span> Telto Loc</div>
+      <div class="brand"><picture><source srcset="img/logo-dark.svg" media="(prefers-color-scheme: dark)"><img src="img/logo.svg" alt="MAirTrack" class="logo logo-top"></picture></div>
       <nav id="nav">
         <a href="#/carte" data-view="map">Carte</a>
-        <a href="#/materiels" data-view="devices" data-role="operator">Matériels</a>
-        <a href="#/connexions" data-view="failures" data-role="operator">Connexions <span id="failures-badge" class="nav-badge hidden"></span></a>
-        <a href="#/utilisateurs" data-view="users" data-role="admin">Utilisateurs</a>
+        <a href="#/materiels" data-view="devices" data-perm="edit_devices manage_devices">Matériels</a>
+        <a href="#/connexions" data-view="failures" data-perm="view_failures">Connexions <span id="failures-badge" class="nav-badge hidden"></span></a>
+        <a href="#/utilisateurs" data-view="users" data-perm="admin">Utilisateurs</a>
         <a href="#/parametres" data-view="settings">Paramètres</a>
       </nav>
       <div class="user-box">
@@ -93,7 +94,7 @@
           </div>
         </div>
         <div class="tab-body hidden" data-tab-body="commands">
-          <form id="command-form" class="command-form" data-role="operator">
+          <form id="command-form" class="command-form" data-perm="send_commands">
             <div class="row">
               <input name="command" placeholder="ex. getgps" autocomplete="off" required>
               <button class="btn primary" type="submit">Envoyer</button>
@@ -101,7 +102,7 @@
             <div class="chips" id="command-presets"></div>
             <p class="muted small" id="command-hint"></p>
           </form>
-          <div class="repeat-box" id="repeat-box" data-role="operator">
+          <div class="repeat-box" id="repeat-box" data-perm="send_commands">
             <label class="inline"><input type="checkbox" id="repeat-on"> Répéter automatiquement</label>
             <div class="row">
               <select id="repeat-cmd" aria-label="Commande répétée">
@@ -126,7 +127,7 @@
     <section id="view-devices" class="view page hidden">
       <div class="page-head">
         <h1>Matériels</h1>
-        <button id="add-device-btn" class="btn primary">+ Ajouter un matériel</button>
+        <button id="add-device-btn" class="btn primary" data-perm="manage_devices">+ Ajouter un matériel</button>
       </div>
       <div class="card">
         <table class="table">
@@ -134,7 +135,7 @@
           <tbody id="devices-table"></tbody>
         </table>
       </div>
-      <p class="muted small">Un boîtier n'apparaît pas ? Consultez la page <a href="#/connexions">Connexions</a> : IMEI inconnus,
+      <p class="muted small" data-perm="view_failures">Un boîtier n'apparaît pas ? Consultez la page <a href="#/connexions">Connexions</a> : IMEI inconnus,
         mauvais protocole et autres connexions échouées y sont listés.</p>
     </section>
 
@@ -178,14 +179,22 @@
       </div>
       <div class="card">
         <table class="table">
-          <thead><tr><th>Identifiant</th><th>Rôle</th><th>Créé le</th><th>Dernière connexion</th><th></th></tr></thead>
+          <thead><tr><th>Identifiant</th><th>Rôle</th><th>Permissions</th><th>Accès</th><th>Créé le</th><th>Dernière connexion</th><th></th></tr></thead>
           <tbody id="users-table"></tbody>
         </table>
       </div>
-      <div class="card muted small">
-        <strong>Rôles :</strong> <b>Lecteur</b> — carte, historique, IO ·
-        <b>Opérateur</b> — + ajout/modification de matériels, envoi de commandes ·
-        <b>Administrateur</b> — + suppression de matériels et gestion des utilisateurs.
+      <div class="card muted small roles-help">
+        <p><strong>Administrateur</strong> — tous les droits sur tous les trackers, et gestion des utilisateurs.</p>
+        <p><strong>Utilisateur</strong> — lecture seule (carte, historique, IO, export CSV, historique des commandes) sur
+          les trackers auxquels il a accès, plus les permissions cochées :</p>
+        <ul>
+          <li><b>Modification</b> — modifier la fiche de ses trackers ;</li>
+          <li><b>Commandes</b> — envoyer et annuler des commandes Codec 12 (y compris l'envoi répété) ;</li>
+          <li><b>Ajout/suppression</b> — ajouter des trackers (il voit ceux qu'il crée) et supprimer ses trackers ;</li>
+          <li><b>Connexions</b> — page des connexions échouées, sans les trackers qui ne lui sont pas attribués.</li>
+        </ul>
+        <p><strong>Accès</strong> — « Tous les trackers » (y compris ceux ajoutés plus tard) ou une liste choisie par un
+          administrateur. Les changements s'appliquent immédiatement, sans reconnexion.</p>
       </div>
     </section>
 

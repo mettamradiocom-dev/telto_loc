@@ -1,9 +1,15 @@
-/* Telto Loc — interface web (JavaScript natif, sans framework) */
+/* MAirTrack — interface web (JavaScript natif, sans framework) */
 (() => {
   'use strict';
 
-  const ROLE_LEVEL = { viewer: 1, operator: 2, admin: 3 };
-  const ROLE_LABEL = { viewer: 'Lecteur', operator: 'Opérateur', admin: 'Administrateur' };
+  const ROLE_LABEL = { admin: 'Administrateur', user: 'Utilisateur' };
+  // Permissions d'un compte « Utilisateur » (le serveur fait foi ; l'interface ne fait que refléter)
+  const PERMS = [
+    { id: 'edit_devices', label: 'Modifier les matériels', short: 'Modification', hint: 'Modifier la fiche (nom, IMEI, transport, codec…) des trackers auxquels il a accès.' },
+    { id: 'send_commands', label: 'Envoyer des commandes', short: 'Commandes', hint: 'Envoyer et annuler des commandes Codec 12, y compris l\'envoi répété, sur ses trackers.' },
+    { id: 'manage_devices', label: 'Ajouter / supprimer des matériels', short: 'Ajout/suppression', hint: 'Ajouter des trackers (il voit ceux qu\'il crée) et supprimer ceux auxquels il a accès.' },
+    { id: 'view_failures', label: 'Voir les connexions échouées', short: 'Connexions', hint: 'Accès à la page Connexions (IMEI inconnus, mauvais protocole…), limitée à ses trackers.' },
+  ];
   const CMD_STATUS = {
     pending: ['En attente', 'off'], sent: ['Envoyée', 'warn'], answered: ['Répondue', 'ok'],
     timeout: ['Sans réponse', 'danger'], cancelled: ['Annulée', 'off'],
@@ -34,7 +40,9 @@
   const $$ = (s, root = document) => [...root.querySelectorAll(s)];
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmtDate = (t) => (t ? new Date(t).toLocaleString('fr-FR') : '—');
-  const can = (role) => state.user && ROLE_LEVEL[state.user.role] >= ROLE_LEVEL[role];
+  /** perm : « admin », un nom de permission, ou plusieurs séparés par des espaces (l'un d'eux suffit). */
+  const can = (perm) => !!state.user && (state.user.role === 'admin'
+    || String(perm).split(/\s+/).some((p) => p !== 'admin' && !!state.user.permissions?.[p]));
 
   function ago(t) {
     if (!t) return 'jamais';
@@ -104,12 +112,19 @@
     showLogin();
   });
 
+  /** Affiche ou masque les éléments selon les droits de l'utilisateur connecté. */
+  function applyPermissions() {
+    const user = state.user;
+    $('#user-label').textContent = `${user.username} · ${ROLE_LABEL[user.role] || user.role}`;
+    $$('[data-perm]').forEach((el) => el.classList.toggle('hidden', !can(el.dataset.perm)));
+    if (!can('send_commands')) stopRepeat();
+  }
+
   async function boot(user) {
     state.user = user;
     $('#login-screen').classList.add('hidden');
     $('#app').classList.remove('hidden');
-    $('#user-label').textContent = `${user.username} · ${ROLE_LABEL[user.role]}`;
-    $$('[data-role]').forEach((el) => el.classList.toggle('hidden', !can(el.dataset.role)));
+    applyPermissions();
 
     state.server = await api('/server');
     const devices = await api('/devices');
@@ -132,8 +147,8 @@
   function route() {
     if (!state.user) return;
     let view = ROUTES[location.hash] || 'map';
-    if ((view === 'devices' || view === 'failures') && !can('operator')) view = 'map';
-    if (view === 'users' && !can('admin')) view = 'map';
+    const needs = { devices: 'edit_devices manage_devices', failures: 'view_failures', users: 'admin' };
+    if (needs[view] && !can(needs[view])) view = 'map';
     $$('.view').forEach((v) => v.classList.add('hidden'));
     $(`#view-${view}`).classList.remove('hidden');
     $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === view));
@@ -172,7 +187,14 @@
         refreshAll(msg.device.id);
       } else if (msg.type === 'snapshot') {
         state.devices = new Map(msg.devices.map((d) => [d.id, d]));
+        if (state.selectedId && !state.devices.has(state.selectedId)) closeDetail();
         refreshAll();
+      } else if (msg.type === 'me') {
+        // Droits modifiés par un administrateur : appliqués sans reconnexion
+        state.user = msg.user;
+        applyPermissions();
+        route();
+        if (state.selectedId) renderCommands();
       } else if (msg.type === 'deviceDeleted') {
         state.devices.delete(msg.id);
         if (state.selectedId === msg.id) closeDetail();
@@ -588,7 +610,7 @@
       return `<li>
         <div class="cmd"><span class="mono">${esc(c.command)}</span><span class="badge ${cls}">${label}</span></div>
         <div class="muted small">${esc(fmtDate(c.createdAt))}${c.user ? ` · ${esc(c.user)}` : ''}
-          ${c.status === 'pending' && can('operator') ? ` · <a href="#" data-cancel="${c.id}">annuler</a>` : ''}</div>
+          ${c.status === 'pending' && can('send_commands') ? ` · <a href="#" data-cancel="${c.id}">annuler</a>` : ''}</div>
         ${c.response ? `<pre>${esc(c.response)}</pre>` : ''}
       </li>`;
     }).join('') || '<li class="muted">Aucune commande envoyée</li>';
@@ -621,8 +643,9 @@
   /* Modale                                                        */
   /* ------------------------------------------------------------ */
 
-  function openModal({ title, body, okLabel = 'Enregistrer', onSubmit }) {
+  function openModal({ title, body, okLabel = 'Enregistrer', onSubmit, wide = false }) {
     const dlg = $('#modal');
+    dlg.classList.toggle('wide', wide);
     $('#modal-title').textContent = title;
     $('#modal-body').innerHTML = body;
     $('#modal-error').textContent = '';
@@ -639,7 +662,7 @@
       }
     };
     dlg.showModal();
-    const first = $('#modal-body input:not([type=hidden])');
+    const first = $('#modal-body input:not([type=hidden]):not([disabled])');
     if (first) first.focus();
   }
 
@@ -664,10 +687,10 @@
         <td>${!d.enabled ? '<span class="badge danger">Désactivé</span>' : d.online ? '<span class="badge ok">En ligne</span>' : '<span class="badge off">Hors ligne</span>'}</td>
         <td class="actions">
           <button class="btn small" data-locate="${d.id}">Localiser</button>
-          <button class="btn small" data-edit="${d.id}">Modifier</button>
-          ${can('admin') ? `<button class="btn small danger" data-del="${d.id}">Supprimer</button>` : ''}
+          ${can('edit_devices') ? `<button class="btn small" data-edit="${d.id}">Modifier</button>` : ''}
+          ${can('manage_devices') ? `<button class="btn small danger" data-del="${d.id}">Supprimer</button>` : ''}
         </td>
-      </tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun matériel. Cliquez sur « Ajouter un matériel ».</td></tr>';
+      </tr>`).join('') || `<tr><td colspan="8" class="muted">Aucun matériel${can('manage_devices') ? '. Cliquez sur « Ajouter un matériel »' : ' attribué à votre compte'}.</td></tr>`;
     $$('[data-locate]').forEach((b) => b.addEventListener('click', () => { location.hash = '#/carte'; selectDevice(Number(b.dataset.locate)); }));
     $$('[data-edit]').forEach((b) => b.addEventListener('click', () => deviceForm(state.devices.get(Number(b.dataset.edit)))));
     $$('[data-del]').forEach((b) => b.addEventListener('click', async () => {
@@ -794,9 +817,9 @@
     $('#failures-table').innerHTML = data.items.map((f) => {
       const device = f.imei ? [...state.devices.values()].find((d) => d.imei === f.imei) : null;
       let action = '';
-      if (f.kind === 'unknown_imei' && !device) {
+      if (f.kind === 'unknown_imei' && !device && can('manage_devices')) {
         action = `<button class="btn small primary" data-fadopt="${esc(f.imei)}" data-transport="${esc(f.transport)}">Ajouter</button>`;
-      } else if (device && ['transport_mismatch', 'disabled'].includes(f.kind)) {
+      } else if (device && ['transport_mismatch', 'disabled'].includes(f.kind) && can('edit_devices')) {
         action = `<button class="btn small" data-fedit="${device.id}">Modifier la fiche</button>`;
       }
       return `<tr data-id="${f.id}" class="${f.id === failuresState.flashId ? 'flash' : ''}">
@@ -840,12 +863,31 @@
   /* Page Utilisateurs                                             */
   /* ------------------------------------------------------------ */
 
+  /** Badges des droits d'un compte. */
+  function userRightsHtml(u) {
+    if (u.role === 'admin') return '<span class="badge ok">Tous les droits</span>';
+    const list = PERMS.filter((p) => u.permissions[p.id]);
+    if (!list.length) return '<span class="badge off">Lecture seule</span>';
+    return `<div class="perm-badges">${list.map((p) => `<span class="badge" title="${esc(p.hint)}">${esc(p.short)}</span>`).join('')}</div>`;
+  }
+
+  /** Trackers visibles par un compte. */
+  function userAccessHtml(u) {
+    if (u.role === 'admin' || u.permissions.all_devices) return 'Tous les trackers';
+    const names = u.deviceIds.map((id) => state.devices.get(id)?.name).filter(Boolean);
+    const n = u.deviceIds.length;
+    if (!n) return '<span class="muted">Aucun tracker</span>';
+    return `<span title="${esc(names.join(', '))}">${n} tracker${n > 1 ? 's' : ''}</span>`;
+  }
+
   async function renderUsersPage() {
     try {
       const users = await api('/users');
       $('#users-table').innerHTML = users.map((u) => `<tr>
           <td><strong>${esc(u.username)}</strong>${u.id === state.user.id ? ' <span class="muted small">(vous)</span>' : ''}</td>
-          <td><span class="badge">${ROLE_LABEL[u.role]}</span></td>
+          <td><span class="badge ${u.role === 'admin' ? 'role-admin' : ''}">${esc(ROLE_LABEL[u.role] || u.role)}</span></td>
+          <td>${userRightsHtml(u)}</td>
+          <td>${userAccessHtml(u)}</td>
           <td>${esc(fmtDate(u.createdAt))}</td>
           <td>${esc(fmtDate(u.lastLogin))}</td>
           <td class="actions">
@@ -866,21 +908,101 @@
   $('#add-user-btn').addEventListener('click', () => userForm(null));
 
   function userForm(user) {
-    const roleOptions = (sel) => Object.entries(ROLE_LABEL).map(([k, v]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${v}</option>`).join('');
+    const u = user || { role: 'user', permissions: {}, deviceIds: [] };
+    const assigned = new Set(u.deviceIds);
+    const devices = [...state.devices.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const roleOptions = Object.entries(ROLE_LABEL)
+      .map(([k, v]) => `<option value="${k}" ${k === u.role ? 'selected' : ''}>${v}</option>`).join('');
     openModal({
       title: user ? `Modifier « ${user.username} »` : 'Ajouter un utilisateur',
+      wide: true,
       body: `
-        ${user ? '' : '<label>Identifiant <input name="username" required minlength="3" maxlength="50" autocomplete="off"></label>'}
-        <label>Rôle <select name="role">${roleOptions(user ? user.role : 'viewer')}</select></label>
-        <label>${user ? 'Nouveau mot de passe (laisser vide pour ne pas changer)' : 'Mot de passe'}
-          <input name="password" type="password" minlength="8" autocomplete="new-password" ${user ? '' : 'required'}></label>`,
+        <div class="grid">
+          ${user
+            ? `<label>Identifiant <input value="${esc(user.username)}" disabled></label>`
+            : '<label>Identifiant <input name="username" required minlength="3" maxlength="50" autocomplete="off"></label>'}
+          <label>${user ? 'Nouveau mot de passe' : 'Mot de passe'}
+            <input name="password" type="password" minlength="8" autocomplete="new-password" ${user ? 'placeholder="Laisser vide pour ne pas changer"' : 'required'}></label>
+        </div>
+        <label>Rôle <select name="role">${roleOptions}</select>
+          <span class="hint" id="role-hint"></span></label>
+        <div id="user-rights" class="user-rights">
+          <fieldset class="perm-list">
+            <legend>Permissions <span class="hint">— sans aucune case : lecture seule (carte, historique, IO, export CSV)</span></legend>
+            ${PERMS.map((p) => `<label class="perm-item">
+                <input type="checkbox" name="perm_${p.id}" ${u.permissions[p.id] ? 'checked' : ''}>
+                <span><b>${esc(p.label)}</b><span class="hint">${esc(p.hint)}</span></span>
+              </label>`).join('')}
+          </fieldset>
+          <fieldset class="perm-list">
+            <legend>Trackers accessibles</legend>
+            <label class="perm-item">
+              <input type="checkbox" name="perm_all_devices" ${u.permissions.all_devices ? 'checked' : ''}>
+              <span><b>Accès à tous les trackers</b><span class="hint">Y compris ceux ajoutés plus tard. Sinon, seulement les trackers cochés ci-dessous.</span></span>
+            </label>
+            <div id="device-pick" class="device-pick">
+              <div class="row">
+                <input type="search" id="device-pick-search" placeholder="Rechercher (nom ou IMEI)…" autocomplete="off">
+                <button type="button" class="btn small" id="device-pick-all">Tout cocher</button>
+                <button type="button" class="btn small" id="device-pick-none">Tout décocher</button>
+              </div>
+              <ul class="device-pick-list" id="device-pick-list">
+                ${devices.map((d) => `<li data-search="${esc(`${d.name} ${d.imei}`.toLowerCase())}">
+                    <label class="inline"><input type="checkbox" name="device" value="${d.id}" ${assigned.has(d.id) ? 'checked' : ''}>
+                      <span class="swatch" style="background:${esc(d.color)}"></span>
+                      <span>${esc(d.name)}</span> <span class="mono muted">${esc(d.imei)}</span></label>
+                  </li>`).join('') || '<li class="muted">Aucun matériel enregistré.</li>'}
+              </ul>
+              <p class="hint" id="device-pick-count"></p>
+            </div>
+          </fieldset>
+        </div>`,
       onSubmit: async (f) => {
-        if (user) await api(`/users/${user.id}`, { method: 'PUT', body: { role: f.get('role'), password: f.get('password') } });
-        else await api('/users', { method: 'POST', body: { username: f.get('username'), role: f.get('role'), password: f.get('password') } });
+        const body = { role: f.get('role'), password: f.get('password') };
+        if (body.role === 'user') {
+          body.permissions = Object.fromEntries([...PERMS.map((p) => p.id), 'all_devices'].map((id) => [id, f.get(`perm_${id}`) === 'on']));
+          body.deviceIds = f.getAll('device').map(Number);
+        }
+        if (user) await api(`/users/${user.id}`, { method: 'PUT', body });
+        else await api('/users', { method: 'POST', body: { ...body, username: f.get('username') } });
         renderUsersPage();
         toast('Utilisateur enregistré');
       },
     });
+
+    const form = $('#modal-form');
+    const items = () => $$('#device-pick-list li[data-search]');
+    const count = () => {
+      const n = $$('#device-pick-list input[name=device]:checked').length;
+      $('#device-pick-count').textContent = `${n} tracker${n > 1 ? 's' : ''} sélectionné${n > 1 ? 's' : ''} sur ${devices.length}`;
+    };
+    const sync = () => {
+      const isAdmin = form.role.value === 'admin';
+      $('#user-rights').classList.toggle('hidden', isAdmin);
+      $('#role-hint').textContent = isAdmin
+        ? 'Tous les droits sur tous les trackers, et gestion des utilisateurs.'
+        : 'Lecture seule sur ses trackers, plus les permissions cochées ci-dessous.';
+      $('#device-pick').classList.toggle('hidden', form.perm_all_devices.checked);
+    };
+    form.role.addEventListener('change', sync);
+    form.perm_all_devices.addEventListener('change', sync);
+    const search = $('#device-pick-search');
+    search.addEventListener('input', () => {
+      const q = search.value.trim().toLowerCase();
+      items().forEach((li) => li.classList.toggle('hidden', !!q && !li.dataset.search.includes(q)));
+    });
+    // Entrée dans la recherche ne doit pas valider le formulaire
+    search.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
+    // Tout cocher / décocher : agit sur les trackers affichés (filtrés par la recherche)
+    const setVisible = (checked) => {
+      items().filter((li) => !li.classList.contains('hidden')).forEach((li) => { $('input', li).checked = checked; });
+      count();
+    };
+    $('#device-pick-all').addEventListener('click', () => setVisible(true));
+    $('#device-pick-none').addEventListener('click', () => setVisible(false));
+    $('#device-pick-list').addEventListener('change', count);
+    sync();
+    count();
   }
 
   /* ------------------------------------------------------------ */

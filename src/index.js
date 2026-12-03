@@ -7,7 +7,7 @@ const { WebSocketServer } = require('ws');
 
 const config = require('./config');
 const { openDatabase } = require('./db');
-const { createAuth, ROLE_LEVEL } = require('./auth');
+const { createAuth, hasPermission } = require('./auth');
 const { DeviceManager } = require('./deviceManager');
 const { createApi } = require('./api');
 const { startTcpServer } = require('./teltonika/tcpServer');
@@ -54,32 +54,77 @@ function start(cfg = config) {
   const server = http.createServer(app);
 
   /* ---------------- WebSocket temps réel ---------------- */
+  // Chaque client ne reçoit que ce que ses droits lui permettent de voir. Les droits sont
+  // mis en cache sur la connexion et relus à chaque modification (auth.changed()) et chaque minute.
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
     if (!req.url.startsWith('/ws')) return socket.destroy();
-    const user = auth.userFromRequest(req);
+    const token = auth.tokenFromRequest(req);
+    const user = auth.userFromToken(token);
     if (!user) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       return socket.destroy();
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.token = token;
       ws.user = user;
+      ws.access = auth.deviceAccess(user);
       ws.isAlive = true;
       ws.on('pong', () => { ws.isAlive = true; });
       wss.emit('connection', ws, req);
     });
   });
 
-  const broadcast = (msg, minRole = 'viewer') => {
+  const accessKey = (user, access) => JSON.stringify([user.role, user.permissions,
+    access.all ? 'all' : [...access.ids].sort((a, b) => a - b)]);
+  const send = (ws, msg) => { if (ws.readyState === 1) ws.send(typeof msg === 'string' ? msg : JSON.stringify(msg)); };
+  const visibleDevices = (ws, all = manager.getAll()) => all.filter((d) => auth.canAccess(ws.access, d.id));
+
+  /**
+   * Relit la session et les droits d'un client. Session supprimée ou expirée (utilisateur supprimé,
+   * mot de passe changé, déconnexion) : la connexion est fermée. Droits modifiés : le client reçoit
+   * son nouveau profil et la liste de trackers qu'il voit désormais.
+   */
+  const refreshClient = (ws, all) => {
+    if (ws.readyState !== 1) return false;
+    const user = auth.userFromToken(ws.token);
+    if (!user) {
+      ws.close(4001, 'Session expirée');
+      return false;
+    }
+    const access = auth.deviceAccess(user);
+    const before = accessKey(ws.user, ws.access);
+    ws.user = user;
+    ws.access = access;
+    if (accessKey(user, access) === before) return false;
+    send(ws, { type: 'me', user });
+    send(ws, { type: 'snapshot', devices: visibleDevices(ws, all()) });
+    return true;
+  };
+  const refreshAllClients = () => {
+    let cache = null;
+    const all = () => (cache ||= manager.getAll());
+    for (const ws of wss.clients) refreshClient(ws, all);
+  };
+  auth.onChange(refreshAllClients);
+
+  const broadcast = (msg, allowed) => {
     const data = JSON.stringify(msg);
     for (const ws of wss.clients) {
-      if (ws.readyState === 1 && ROLE_LEVEL[ws.user.role] >= ROLE_LEVEL[minRole]) ws.send(data);
+      if (ws.readyState === 1 && allowed(ws)) ws.send(data);
     }
   };
-  manager.on('device', (e) => broadcast({ type: 'device', ...e }));
-  manager.on('deviceDeleted', (e) => broadcast({ type: 'deviceDeleted', ...e }));
-  manager.on('command', (c) => broadcast({ type: 'command', command: c }));
-  manager.on('failure', (f) => broadcast({ type: 'failure', failure: f }, 'operator'));
+  const seesDevice = (id) => (ws) => auth.canAccess(ws.access, id);
+  manager.on('device', (e) => broadcast({ type: 'device', ...e }, seesDevice(e.device.id)));
+  // Émis juste après la suppression, avant le rafraîchissement des droits : seuls ceux qui le voyaient le reçoivent
+  manager.on('deviceDeleted', (e) => broadcast({ type: 'deviceDeleted', ...e }, seesDevice(e.id)));
+  manager.on('command', (c) => broadcast({ type: 'command', command: c }, seesDevice(c.deviceId)));
+  manager.on('failure', (f) => {
+    // IMEI d'un tracker enregistré : réservé à ceux qui voient ce tracker ; IMEI inconnu : visible
+    const device = f.imei ? db.prepare('SELECT id FROM devices WHERE imei = ?').get(f.imei) : null;
+    broadcast({ type: 'failure', failure: f },
+      (ws) => hasPermission(ws.user, 'view_failures') && (!device || auth.canAccess(ws.access, device.id)));
+  });
 
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
@@ -90,8 +135,14 @@ function start(cfg = config) {
   }, 30000);
   heartbeat.unref();
 
-  // Statut en ligne / hors ligne recalculé périodiquement
-  const statusTimer = setInterval(() => broadcast({ type: 'snapshot', devices: manager.getAll() }), 60000);
+  // Statut en ligne / hors ligne recalculé périodiquement ; droits et sessions revérifiés
+  // (expiration, modification par un autre processus comme scripts/reset-password.js)
+  const statusTimer = setInterval(() => {
+    const all = manager.getAll();
+    for (const ws of wss.clients) {
+      if (!refreshClient(ws, () => all) && ws.readyState === 1) send(ws, { type: 'snapshot', devices: visibleDevices(ws, all) });
+    }
+  }, 60000);
   statusTimer.unref();
 
   const purgeFailures = () => manager.purgeOldFailures();

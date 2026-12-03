@@ -71,8 +71,8 @@ test('chaîne complète : API, TCP, UDP, Codec 12, rejets', async (t) => {
   assert.equal((await call('/devices', 'POST', { name: 'x', imei: '123' })).status, 400);
   assert.equal((await call('/devices', 'POST', { name: 'Doublon', imei: '356307042441013' })).status, 409);
 
-  // Lecteur : lecture seule
-  assert.equal((await call('/users', 'POST', { username: 'lecteur', password: 'lecteur123', role: 'viewer' })).status, 201);
+  // Lecteur : utilisateur sans permission (lecture seule), accès à tous les trackers
+  assert.equal((await call('/users', 'POST', { username: 'lecteur', password: 'lecteur123', role: 'user', permissions: { all_devices: true } })).status, 201);
   const lr = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'lecteur', password: 'lecteur123' }) });
   const viewerCookie = lr.headers.get('set-cookie').split(';')[0];
   const vr = await fetch(`${base}/devices`, { method: 'POST', headers: { Cookie: viewerCookie, 'Content-Type': 'application/json' }, body: '{}' });

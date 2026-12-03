@@ -4,15 +4,24 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS users (
+/**
+ * Comptes : rôle « admin » (tous les droits) ou « user » avec des permissions cochables.
+ * Les colonnes perm_* valent 0 ou 1 ; elles sont ignorées pour un administrateur.
+ */
+const PERMISSION_COLUMNS = ['edit_devices', 'send_commands', 'manage_devices', 'view_failures', 'all_devices'];
+
+const USERS_TABLE = (name) => `CREATE TABLE IF NOT EXISTS ${name} (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('admin', 'operator', 'viewer')),
+  role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
+${PERMISSION_COLUMNS.map((p) => `  perm_${p} INTEGER NOT NULL DEFAULT 0 CHECK (perm_${p} IN (0, 1)),`).join('\n')}
   created_at INTEGER NOT NULL,
   last_login INTEGER
-);
+);`;
+
+const SCHEMA = `
+${USERS_TABLE('users')}
 
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,
@@ -95,6 +104,14 @@ CREATE TABLE IF NOT EXISTS connection_failures (
   UNIQUE (transport, address, kind, imei)
 );
 CREATE INDEX IF NOT EXISTS idx_failures_last_seen ON connection_failures(last_seen);
+
+-- Trackers attribués à un utilisateur sans la permission « all_devices »
+CREATE TABLE IF NOT EXISTS user_devices (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, device_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_devices_device ON user_devices(device_id);
 `;
 
 function openDatabase(dbPath) {
@@ -124,6 +141,47 @@ function migrate(db) {
       DROP TABLE unknown_devices;
     `);
   }
+  migrateUserRoles(db);
+}
+
+/**
+ * Anciens rôles viewer/operator/admin -> admin ou user avec permissions.
+ * La contrainte CHECK sur role impose de reconstruire la table users (procédure SQLite :
+ * nouvelle table, copie, suppression, renommage), clés étrangères désactivées pendant
+ * l'opération pour que la suppression de l'ancienne table ne vide pas sessions/commands.
+ *   admin    -> admin
+ *   operator -> user, toutes les permissions et accès à tous les trackers
+ *   viewer   -> user, lecture seule sur tous les trackers
+ */
+function migrateUserRoles(db) {
+  const columns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  if (columns.includes('perm_all_devices')) return; // déjà au nouveau format
+
+  const fkOn = db.prepare('PRAGMA foreign_keys').get().foreign_keys === 1;
+  db.exec('PRAGMA foreign_keys = OFF'); // sans effet dans une transaction : à faire avant BEGIN
+  try {
+    transaction(db, () => {
+      db.exec('DROP TABLE IF EXISTS users_new');
+      db.exec(USERS_TABLE('users_new'));
+      const op = (p) => (p === 'all_devices'
+        ? "CASE WHEN role IN ('operator', 'viewer') THEN 1 ELSE 0 END"
+        : "CASE WHEN role = 'operator' THEN 1 ELSE 0 END");
+      db.exec(`INSERT INTO users_new (id, username, password_hash, role,
+          ${PERMISSION_COLUMNS.map((p) => `perm_${p}`).join(', ')}, created_at, last_login)
+        SELECT id, username, password_hash, CASE WHEN role = 'admin' THEN 'admin' ELSE 'user' END,
+          ${PERMISSION_COLUMNS.map(op).join(', ')}, created_at, last_login
+        FROM users`);
+      db.exec('DROP TABLE users');
+      db.exec('ALTER TABLE users_new RENAME TO users');
+      // Les références users(id) de sessions, commands et user_devices doivent toutes être résolues
+      const broken = db.prepare('PRAGMA foreign_key_check').all().filter((r) => r.parent === 'users');
+      if (broken.length) {
+        throw new Error(`Migration des utilisateurs : ${broken.length} référence(s) invalide(s) (${[...new Set(broken.map((r) => r.table))].join(', ')})`);
+      }
+    });
+  } finally {
+    if (fkOn) db.exec('PRAGMA foreign_keys = ON');
+  }
 }
 
 /** Exécute fn dans une transaction. */
@@ -139,4 +197,4 @@ function transaction(db, fn) {
   }
 }
 
-module.exports = { openDatabase, transaction };
+module.exports = { openDatabase, transaction, PERMISSION_COLUMNS };

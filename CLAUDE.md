@@ -39,14 +39,14 @@ Répondre à l'utilisateur en français.
 
 MAirTrack : serveur Node.js (>= 22.13) qui reçoit les données des trackers Teltonika FMM920 en TCP et UDP
 (Codec 8, 8E, 16 et commandes Codec 12). Il fournit une interface web : carte temps réel (WebSocket),
-historique, matériels, page Connexions (échecs de connexion), utilisateurs avec rôles viewer/operator/admin.
+historique, matériels, page Connexions (échecs de connexion), administrateur et utilisateurs à permissions cochables (edit_devices, send_commands, manage_devices, view_failures, all_devices) avec accès par tracker.
 Stack : Express, ws, base `node:sqlite` intégrée, Leaflet servi localement. Détails : voir `README.md`.
 
 ## Commandes
 
 - Installation : `npm install` ; configuration : copier `.env.example` en `.env`.
 - Lancement : `npm start` ; sous Windows `demarrer.cmd` (appelle `scripts/start.ps1`, options `-Install`, `-NoBrowser`).
-- Tests : `npm test` (10 tests : `test/codec.test.js` et `test/integration.test.js`).
+- Tests : `npm test` (14 tests : `test/codec.test.js`, `test/integration.test.js` et `test/permissions.test.js`).
 - Simulateur de boîtier : `npm run simulate -- --imei 356307042441013 --transport tcp --codec 8E --interval 5`
   (options : `--host --port --transport tcp|udp --codec 8|8E|16 --imei --interval --records --lat --lng --count`).
 - Mot de passe perdu : `npm run reset-password` (ou `-- admin MonMdp`, `-- --list`) ; sous Windows
@@ -60,7 +60,7 @@ Stack : Express, ws, base `node:sqlite` intégrée, Leaflet servi localement. D�
 - `src/config.js` : charge `.env` et expose la configuration.
 - `src/db.js` : ouverture SQLite et schéma (migrations).
 - `src/api.js` : API REST (routes, contrôle des rôles).
-- `src/auth.js` : sessions, mots de passe (scrypt), rôles.
+- `src/auth.js` : sessions, mots de passe (scrypt), rôles (admin / user), permissions et accès par tracker.
 - `src/deviceManager.js` : stockage des positions, file de commandes, état des liaisons.
 - `src/failureLog.js` : journal des connexions échouées (regroupement, rétention).
 - `src/teltonika/codec.js` : décodage/encodage Codec 8, 8E, 16, 12 (TCP et UDP).
@@ -87,7 +87,7 @@ Stack : Express, ws, base `node:sqlite` intégrée, Leaflet servi localement. D�
 
 ## Mode d'emploi : envoi répété d'une commande
 
-Onglet Commandes (opérateur) → case « Répéter automatiquement ».
+Onglet Commandes (permission envoyer des commandes) → case « Répéter automatiquement ».
 - `getrecord` : le boîtier renvoie une position, visible sur la carte ; à utiliser pour tester l'actualisation.
 - `getgps` : réponse texte seulement, pas de position sur la carte.
 - Intervalles : 30 s, 1 min, 2 min, 5 min.

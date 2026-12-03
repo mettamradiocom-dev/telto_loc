@@ -9,7 +9,7 @@ Serveur de géolocalisation pour trackers **Teltonika FMM920** (et autres FMx co
 - **Historique** des trajets avec relecture, statistiques et **export CSV**
 - Affichage des **éléments IO** : contact, mouvement, tensions, signal GSM, odomètre…
 - **Commandes** à distance (`getgps`, `getinfo`, `setdigout`, `cpureset`…) avec suivi des réponses
-- **Multi-utilisateurs** avec rôles : Lecteur, Opérateur, Administrateur
+- **Multi-utilisateurs** : un administrateur, et des utilisateurs à permissions cochables avec accès par tracker
 - Base **SQLite** intégrée (aucun serveur de base de données à installer)
 
 ## Installation
@@ -119,7 +119,7 @@ définir `SECURE_COOKIES=true`. Le proxy doit transmettre les WebSocket (`/ws`).
 Un boîtier qui se connecte sans être enregistré, désactivé, ou avec un autre transport que celui de sa
 fiche, est refusé et apparaît dans la page **Connexions** (bouton « Ajouter » pour l'enregistrer en un clic).
 
-### Page Connexions (opérateurs et administrateurs)
+### Page Connexions (permission « Connexions » ou administrateur)
 
 Journal en direct de tout ce qui arrive sur les ports Teltonika sans aboutir : connexion vide, chiffrement
 TLS, requête HTTP, données sans IMEI, IMEI inconnu, matériel désactivé, mauvais protocole, CRC invalide,
@@ -137,13 +137,48 @@ Configuration à distance par SMS (deux espaces au début si aucun identifiant S
 
 (`2006` : 0 = TCP, 1 = UDP)
 
-## Rôles
+## Utilisateurs, rôles et permissions
 
-| Rôle | Carte, historique, IO | Matériels (ajout / modif.), commandes | Suppression matériels, utilisateurs |
-|---|---|---|---|
-| Lecteur | ✔ | | |
-| Opérateur | ✔ | ✔ | |
-| Administrateur | ✔ | ✔ | ✔ |
+Deux rôles :
+
+- **Administrateur** : tous les droits, sur tous les trackers. Seul à gérer les utilisateurs (page **Utilisateurs**).
+- **Utilisateur** : lecture seule (carte, historique, IO, export CSV) sur les trackers auxquels il a accès,
+  plus les permissions cochées par l'administrateur :
+
+| Permission | Effet |
+|---|---|
+| Modifier les matériels (`edit_devices`) | Modifier la fiche des matériels accessibles |
+| Envoyer des commandes (`send_commands`) | Envoyer et annuler des commandes Codec 12, y compris l'envoi répété |
+| Gérer les matériels (`manage_devices`) | Ajouter et supprimer des matériels. Un matériel créé par un utilisateur qui n'a pas accès à tous les trackers lui est automatiquement attribué |
+| Voir les connexions (`view_failures`) | Page Connexions (journal des échecs) |
+| Tous les matériels (`all_devices`) | Accès à tous les trackers, y compris ceux ajoutés plus tard. Sinon, seuls les trackers choisis par l'administrateur sont accessibles |
+
+Un tracker auquel l'utilisateur n'a pas accès renvoie `404`. Le temps réel (WebSocket) est filtré par
+utilisateur. Les modifications de droits par l'administrateur s'appliquent tout de suite, sans reconnexion.
+
+### Créer un utilisateur
+
+Page **Utilisateurs** (administrateur) → **+ Ajouter un utilisateur** :
+
+1. identifiant et mot de passe initial ;
+2. rôle : **Administrateur** ou **Utilisateur** ;
+3. pour un utilisateur, cocher les permissions voulues ;
+4. accès aux trackers : **Tous les matériels**, ou cocher la liste des trackers autorisés.
+
+Un administrateur peut modifier ces réglages à tout moment. Il doit rester au moins un administrateur.
+
+Vérifier les comptes en console : `npm run reset-password -- --list` affiche le rôle, les permissions et les
+trackers accessibles de chaque compte.
+
+### Migration depuis l'ancien modèle
+
+Au démarrage, une ancienne base est convertie automatiquement :
+
+| Ancien rôle | Nouveau rôle |
+|---|---|
+| `admin` | Administrateur |
+| `operator` (opérateur) | Utilisateur, avec toutes les permissions et tous les trackers |
+| `viewer` (lecteur) | Utilisateur en lecture seule, sur tous les trackers |
 
 ## Commandes (Codec 12)
 
@@ -156,7 +191,7 @@ elles passent en « Sans réponse ».
 ### Envoi répété d'une commande
 
 Sur la carte, cliquer sur un matériel → onglet **Commandes** → bloc **Répéter automatiquement**
-(réservé aux rôles Opérateur et Administrateur).
+(réservé aux administrateurs et aux utilisateurs ayant la permission « Envoyer des commandes »).
 
 - **Commande** : `getrecord` (par défaut) ou `getgps`.
 - **Intervalle** : 30 s, 1 min (par défaut), 2 min ou 5 min.
@@ -197,24 +232,29 @@ Options : `--host`, `--port`, `--transport tcp|udp`, `--codec 8|8E|16`, `--imei`
 npm test
 ```
 
-Les tests décodent les trames d'exemple de la documentation officielle Teltonika (Codec 8, 8E, 16, 12,
-UDP) et vérifient toute la chaîne : API, réception TCP/UDP, commandes et refus de protocole.
+Les 14 tests sont dans `test/codec.test.js` (décodage des trames d'exemple de la documentation officielle
+Teltonika : Codec 8, 8E, 16, 12, UDP), `test/integration.test.js` (chaîne complète : API, réception TCP/UDP,
+commandes, refus de protocole) et `test/permissions.test.js` (rôles, permissions et accès par tracker).
 
 ## API REST (résumé)
 
 Authentification par cookie de session (`POST /api/auth/login`).
 
-| Méthode | Route | Rôle |
+| Méthode | Route | Accès |
 |---|---|---|
-| GET | `/api/devices` | Lecteur |
-| POST / PUT | `/api/devices`, `/api/devices/:id` | Opérateur |
-| DELETE | `/api/devices/:id` | Admin |
-| GET | `/api/devices/:id/positions?from=&to=` | Lecteur |
-| GET | `/api/devices/:id/positions.csv?from=&to=` | Lecteur |
-| GET / POST | `/api/devices/:id/commands` | Lecteur / Opérateur |
-| GET / DELETE | `/api/connection-failures?hours=&kind=&transport=` | Opérateur |
-| GET / POST / PUT / DELETE | `/api/users` | Admin |
-| GET | `/api/server` | Lecteur |
+| GET | `/api/devices` | Authentifié (trackers accessibles) |
+| GET | `/api/devices/:id` | Tracker accessible (sinon 404) |
+| POST | `/api/devices` | Permission `manage_devices` |
+| PUT | `/api/devices/:id` | Permission `edit_devices` |
+| DELETE | `/api/devices/:id` | Permission `manage_devices` |
+| GET | `/api/devices/:id/positions?from=&to=` | Tracker accessible |
+| GET | `/api/devices/:id/positions.csv?from=&to=` | Tracker accessible |
+| GET | `/api/devices/:id/commands` | Tracker accessible |
+| POST | `/api/devices/:id/commands` | Permission `send_commands` |
+| DELETE | `/api/devices/:id/commands/:cmdId` | Permission `send_commands` |
+| GET / DELETE | `/api/connection-failures?hours=&kind=&transport=` | Permission `view_failures` |
+| GET / POST / PUT / DELETE | `/api/users` | Administrateur |
+| GET | `/api/server` | Authentifié |
 
 Temps réel : WebSocket `/ws` (messages `device`, `command`, `snapshot`, `deviceDeleted`, `failure`).
 
@@ -224,7 +264,7 @@ Temps réel : WebSocket `/ws` (messages `device`, `command`, `snapshot`, `device
 src/
   index.js              démarrage HTTP + WebSocket + récepteurs
   api.js                API REST
-  auth.js               sessions, mots de passe (scrypt), rôles
+  auth.js               sessions, mots de passe (scrypt), rôles, permissions et accès par tracker
   db.js                 schéma SQLite
   deviceManager.js      stockage des positions, file de commandes, état des liaisons
   failureLog.js         journal des connexions échouées

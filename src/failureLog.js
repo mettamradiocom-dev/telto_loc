@@ -60,9 +60,11 @@ class FailureLog {
     return serialize(this.stmt.byKey.get(transport, addr, kind, imei || ''));
   }
 
-  list({ hours = 24, kind, transport, limit = 500 } = {}) {
+  /** hiddenImeis : IMEI à masquer (trackers enregistrés que l'utilisateur ne voit pas). */
+  list({ hours = 24, kind, transport, limit = 500, hiddenImeis = null } = {}) {
     const where = [];
     const args = [];
+    if (hiddenImeis && hiddenImeis.length) { where.push('imei NOT IN (SELECT value FROM json_each(?))'); args.push(JSON.stringify(hiddenImeis)); }
     if (hours > 0) { where.push('last_seen >= ?'); args.push(Date.now() - hours * 3600 * 1000); }
     if (kind) { where.push('kind = ?'); args.push(kind); }
     if (transport) { where.push('transport = ?'); args.push(transport); }
@@ -81,13 +83,21 @@ class FailureLog {
     return { summary, items };
   }
 
+  get(id) {
+    return serialize(this.db.prepare('SELECT * FROM connection_failures WHERE id = ?').get(id));
+  }
+
   remove(id) {
     return Number(this.stmt.deleteOne.run(id).changes);
   }
 
-  clear({ kind } = {}) {
-    if (kind) return Number(this.db.prepare('DELETE FROM connection_failures WHERE kind = ?').run(kind).changes);
-    return Number(this.db.prepare('DELETE FROM connection_failures').run().changes);
+  clear({ kind, hiddenImeis = null } = {}) {
+    const where = [];
+    const args = [];
+    if (kind) { where.push('kind = ?'); args.push(kind); }
+    if (hiddenImeis && hiddenImeis.length) { where.push('imei NOT IN (SELECT value FROM json_each(?))'); args.push(JSON.stringify(hiddenImeis)); }
+    const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    return Number(this.db.prepare(`DELETE FROM connection_failures ${clause}`).run(...args).changes);
   }
 
   /** Le matériel vient d'être créé ou modifié : ses refus passés ne sont plus d'actualité. */

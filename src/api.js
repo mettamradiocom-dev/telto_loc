@@ -1,7 +1,8 @@
 'use strict';
 
 const express = require('express');
-const { hashPassword, verifyPassword, ROLES } = require('./auth');
+const { hashPassword, verifyPassword, storedPermissions, ROLES, PERMISSIONS } = require('./auth');
+const { transaction } = require('./db');
 const { serializeCommand } = require('./deviceManager');
 const { describeIo, IO } = require('./teltonika/ioElements');
 const { KINDS } = require('./failureLog');
@@ -60,8 +61,9 @@ function createApi({ db, auth, manager, config }) {
   const api = express.Router();
   api.use(express.json({ limit: '100kb' }));
 
-  const viewer = auth.require('viewer');
-  const operator = auth.require('operator');
+  // Contrôles d'accès : tout est vérifié ici, l'interface ne fait que refléter ces droits.
+  const authed = auth.require();
+  const perm = (p) => auth.require(p);
   const admin = auth.require('admin');
 
   const wrap = (fn) => (req, res, next) => {
@@ -88,9 +90,9 @@ function createApi({ db, auth, manager, config }) {
     return { ok: true };
   }));
 
-  api.get('/auth/me', viewer, wrap((req) => ({ user: req.user })));
+  api.get('/auth/me', authed, wrap((req) => ({ user: req.user })));
 
-  api.post('/auth/password', viewer, wrap((req) => {
+  api.post('/auth/password', authed, wrap((req) => {
     const { current, next } = req.body || {};
     const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
     if (!verifyPassword(String(current || ''), row.password_hash)) throw new HttpError(400, 'Mot de passe actuel incorrect');
@@ -101,7 +103,7 @@ function createApi({ db, auth, manager, config }) {
 
   /* -------------------- Informations serveur -------------------- */
 
-  api.get('/server', viewer, wrap(() => ({
+  api.get('/server', authed, wrap(() => ({
     publicHost: config.publicHost,
     tcp: { enabled: config.tcpEnabled, port: config.tcpPort },
     udp: { enabled: config.udpEnabled, port: config.udpPort },
@@ -121,31 +123,38 @@ function createApi({ db, auth, manager, config }) {
 
   /* -------------------- Matériels -------------------- */
 
-  const getDeviceOr404 = (id) => {
-    const d = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(id));
-    if (!d) throw new HttpError(404, 'Matériel introuvable');
+  /** Tracker inexistant OU non attribué : même réponse 404, pour ne pas révéler son existence. */
+  const getDeviceOr404 = (req) => {
+    const d = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(req.params.id));
+    if (!d || !auth.canAccess(req.access, d.id)) throw new HttpError(404, 'Matériel introuvable');
     return d;
   };
 
-  api.get('/devices', viewer, wrap(() => manager.getAll()));
+  api.get('/devices', authed, wrap((req) => manager.getAll().filter((d) => auth.canAccess(req.access, d.id))));
 
-  api.get('/devices/:id', viewer, wrap((req) => manager.serialize(getDeviceOr404(req.params.id))));
+  api.get('/devices/:id', authed, wrap((req) => manager.serialize(getDeviceOr404(req))));
 
-  api.post('/devices', operator, wrap((req, res) => {
+  api.post('/devices', perm('manage_devices'), wrap((req, res) => {
     const d = validateDevice(req.body || {});
     if (db.prepare('SELECT 1 FROM devices WHERE imei = ?').get(d.imei)) throw new HttpError(409, 'Cet IMEI est déjà enregistré');
-    const info = db.prepare(`INSERT INTO devices (name, imei, model, transport, codec, phone, description, color, enabled, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(d.name, d.imei, d.model, d.transport, d.codec, d.phone,
-      d.description, d.color, d.enabled, Date.now());
+    const id = transaction(db, () => {
+      const info = db.prepare(`INSERT INTO devices (name, imei, model, transport, codec, phone, description, color, enabled, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(d.name, d.imei, d.model, d.transport, d.codec, d.phone,
+        d.description, d.color, d.enabled, Date.now());
+      const newId = Number(info.lastInsertRowid);
+      // Le créateur sans accès global voit le tracker qu'il vient d'ajouter
+      if (!req.access.all) db.prepare('INSERT OR IGNORE INTO user_devices (user_id, device_id) VALUES (?, ?)').run(req.user.id, newId);
+      return newId;
+    });
     manager.failures.forgetImei(d.imei);
-    const id = Number(info.lastInsertRowid);
+    if (!req.access.all) auth.changed(); // droits temps réel du créateur à jour avant la diffusion
     manager.emitDevice(id);
     res.status(201);
     return manager.getById(id);
   }));
 
-  api.put('/devices/:id', operator, wrap((req) => {
-    const existing = getDeviceOr404(req.params.id);
+  api.put('/devices/:id', perm('edit_devices'), wrap((req) => {
+    const existing = getDeviceOr404(req);
     const d = validateDevice(req.body || {}, true);
     if (d.imei && d.imei !== existing.imei && db.prepare('SELECT 1 FROM devices WHERE imei = ?').get(d.imei)) {
       throw new HttpError(409, 'Cet IMEI est déjà enregistré');
@@ -162,17 +171,19 @@ function createApi({ db, auth, manager, config }) {
     return manager.getById(existing.id);
   }));
 
-  api.delete('/devices/:id', admin, wrap((req) => {
-    const d = getDeviceOr404(req.params.id);
-    db.prepare('DELETE FROM devices WHERE id = ?').run(d.id);
+  api.delete('/devices/:id', perm('manage_devices'), wrap((req) => {
+    const d = getDeviceOr404(req);
+    db.prepare('DELETE FROM devices WHERE id = ?').run(d.id); // user_devices : ON DELETE CASCADE
+    // Diffusé aux seuls clients qui voyaient ce tracker (droits en cache pas encore rafraîchis)
     manager.emit('deviceDeleted', { id: d.id });
+    auth.changed();
     return { ok: true };
   }));
 
   /* -------------------- Historique -------------------- */
 
   function queryPositions(req) {
-    const d = getDeviceOr404(req.params.id);
+    const d = getDeviceOr404(req);
     const to = parseTime(req.query.to, Date.now());
     const from = parseTime(req.query.from, to - 24 * 3600 * 1000);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5000, 1), 50000);
@@ -182,7 +193,7 @@ function createApi({ db, auth, manager, config }) {
     return { device: d, from, to, rows };
   }
 
-  api.get('/devices/:id/positions', viewer, wrap((req) => {
+  api.get('/devices/:id/positions', authed, wrap((req) => {
     const { from, to, rows } = queryPositions(req);
     return {
       from,
@@ -209,7 +220,7 @@ function createApi({ db, auth, manager, config }) {
     };
   }));
 
-  api.get('/devices/:id/positions.csv', viewer, (req, res, next) => {
+  api.get('/devices/:id/positions.csv', authed, (req, res, next) => {
     try {
       const { device, rows } = queryPositions(req);
       const ioIds = [...new Set(rows.flatMap((p) => Object.keys(JSON.parse(p.io || '{}')).map(Number)))].sort((a, b) => a - b);
@@ -231,14 +242,14 @@ function createApi({ db, auth, manager, config }) {
 
   /* -------------------- Commandes Codec 12 -------------------- */
 
-  api.get('/devices/:id/commands', viewer, wrap((req) => {
-    const d = getDeviceOr404(req.params.id);
+  api.get('/devices/:id/commands', authed, wrap((req) => {
+    const d = getDeviceOr404(req);
     return db.prepare(`SELECT c.*, u.username FROM commands c LEFT JOIN users u ON u.id = c.user_id
       WHERE c.device_id = ? ORDER BY c.id DESC LIMIT 100`).all(d.id).map(serializeCommand);
   }));
 
-  api.post('/devices/:id/commands', operator, wrap((req, res) => {
-    const d = getDeviceOr404(req.params.id);
+  api.post('/devices/:id/commands', perm('send_commands'), wrap((req, res) => {
+    const d = getDeviceOr404(req);
     const text = String(req.body?.command ?? '').trim();
     if (!text || text.length > 512 || !/^[\x20-\x7e]+$/.test(text)) {
       throw new HttpError(400, 'Commande invalide (ASCII imprimable, 512 caractères max.)');
@@ -247,8 +258,8 @@ function createApi({ db, auth, manager, config }) {
     return serializeCommand(manager.queueCommand(d.id, req.user.id, text));
   }));
 
-  api.delete('/devices/:id/commands/:cmdId', operator, wrap((req) => {
-    const d = getDeviceOr404(req.params.id);
+  api.delete('/devices/:id/commands/:cmdId', perm('send_commands'), wrap((req) => {
+    const d = getDeviceOr404(req);
     const r = db.prepare(`UPDATE commands SET status = 'cancelled' WHERE id = ? AND device_id = ? AND status = 'pending'`)
       .run(Number(req.params.cmdId), d.id);
     if (!r.changes) throw new HttpError(400, 'Seules les commandes en attente peuvent être annulées');
@@ -258,7 +269,14 @@ function createApi({ db, auth, manager, config }) {
 
   /* -------------------- Connexions échouées -------------------- */
 
-  api.get('/connection-failures', operator, wrap((req) => {
+  /**
+   * IMEI des trackers enregistrés que l'utilisateur ne voit pas : leurs lignes sont masquées.
+   * Les IMEI inconnus (non enregistrés) restent visibles.
+   */
+  const hiddenImeis = (req) => (req.access.all ? null
+    : db.prepare('SELECT id, imei FROM devices').all().filter((d) => !req.access.ids.has(d.id)).map((d) => d.imei));
+
+  api.get('/connection-failures', perm('view_failures'), wrap((req) => {
     const hours = req.query.hours === undefined ? 24 : Math.max(parseInt(req.query.hours, 10) || 0, 0);
     const kind = req.query.kind || undefined;
     const transport = req.query.transport || undefined;
@@ -267,66 +285,152 @@ function createApi({ db, auth, manager, config }) {
     return {
       hours,
       kinds: Object.entries(KINDS).map(([id, k]) => ({ id, label: k.label, hint: k.hint })),
-      ...manager.failures.list({ hours, kind, transport }),
+      ...manager.failures.list({ hours, kind, transport, hiddenImeis: hiddenImeis(req) }),
     };
   }));
 
-  api.delete('/connection-failures/:id', operator, wrap((req) => {
-    if (!manager.failures.remove(Number(req.params.id))) throw new HttpError(404, 'Entrée introuvable');
+  api.delete('/connection-failures/:id', perm('view_failures'), wrap((req) => {
+    const f = manager.failures.get(Number(req.params.id));
+    if (!f || (f.imei && (hiddenImeis(req) || []).includes(f.imei))) throw new HttpError(404, 'Entrée introuvable');
+    manager.failures.remove(f.id);
     return { ok: true };
   }));
 
-  api.delete('/connection-failures', operator, wrap((req) => {
+  api.delete('/connection-failures', perm('view_failures'), wrap((req) => {
     const kind = req.query.kind || undefined;
     if (kind && !KINDS[kind]) throw new HttpError(400, 'Type inconnu');
-    return { ok: true, deleted: manager.failures.clear({ kind }) };
+    return { ok: true, deleted: manager.failures.clear({ kind, hiddenImeis: hiddenImeis(req) }) };
   }));
 
-  /* -------------------- Utilisateurs -------------------- */
+  /* -------------------- Utilisateurs (administrateurs uniquement) -------------------- */
 
-  const serializeUser = (u) => ({ id: u.id, username: u.username, role: u.role, createdAt: u.created_at, lastLogin: u.last_login });
+  const userDeviceIds = (userId) => db.prepare('SELECT device_id FROM user_devices WHERE user_id = ? ORDER BY device_id')
+    .all(userId).map((r) => r.device_id);
+
+  const serializeUser = (u) => ({
+    id: u.id,
+    username: u.username,
+    role: u.role,
+    permissions: storedPermissions(u), // telles qu'enregistrées (ignorées pour un administrateur)
+    deviceIds: userDeviceIds(u.id),
+    createdAt: u.created_at,
+    lastLogin: u.last_login,
+  });
+
+  const getUserOr404 = (id) => {
+    const u = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(id));
+    if (!u) throw new HttpError(404, 'Utilisateur introuvable');
+    return u;
+  };
+
+  /** Accepte { edit_devices: true, ... } ou ['edit_devices', ...]. Retourne un objet partiel. */
+  function parsePermissions(value) {
+    if (value === undefined) return {};
+    const out = {};
+    if (Array.isArray(value)) {
+      for (const p of value) {
+        if (!PERMISSIONS.includes(p)) throw new HttpError(400, `Permission inconnue : ${p}`);
+        out[p] = true;
+      }
+      for (const p of PERMISSIONS) out[p] = !!out[p];
+      return out;
+    }
+    if (typeof value !== 'object' || value === null) throw new HttpError(400, 'Permissions invalides');
+    for (const [k, v] of Object.entries(value)) {
+      if (!PERMISSIONS.includes(k)) throw new HttpError(400, `Permission inconnue : ${k}`);
+      out[k] = !!v;
+    }
+    return out;
+  }
+
+  /** Liste d'identifiants de trackers existants, sans doublon. */
+  function parseDeviceIds(value) {
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value)) throw new HttpError(400, 'device_ids doit être une liste');
+    const ids = [...new Set(value.map(Number))];
+    if (ids.some((id) => !Number.isInteger(id) || id <= 0)) throw new HttpError(400, 'Identifiant de matériel invalide');
+    const known = new Set(db.prepare('SELECT id FROM devices').all().map((r) => r.id));
+    const missing = ids.filter((id) => !known.has(id));
+    if (missing.length) throw new HttpError(400, `Matériel inconnu : ${missing.join(', ')}`);
+    return ids;
+  }
+
+  const parseRole = (role) => {
+    if (!ROLES.includes(role)) throw new HttpError(400, 'Rôle invalide (admin ou user)');
+    return role;
+  };
+
+  function saveAccess(userId, perms, deviceIds) {
+    const keys = Object.keys(perms);
+    if (keys.length) {
+      db.prepare(`UPDATE users SET ${keys.map((k) => `perm_${k} = ?`).join(', ')} WHERE id = ?`)
+        .run(...keys.map((k) => (perms[k] ? 1 : 0)), userId);
+    }
+    if (deviceIds !== undefined) {
+      db.prepare('DELETE FROM user_devices WHERE user_id = ?').run(userId);
+      const ins = db.prepare('INSERT INTO user_devices (user_id, device_id) VALUES (?, ?)');
+      for (const id of deviceIds) ins.run(userId, id);
+    }
+  }
+
+  const deviceIdsFrom = (body) => parseDeviceIds(body.deviceIds !== undefined ? body.deviceIds : body.device_ids);
 
   api.get('/users', admin, wrap(() => db.prepare('SELECT * FROM users ORDER BY username').all().map(serializeUser)));
 
   api.post('/users', admin, wrap((req, res) => {
-    const username = String(req.body?.username ?? '').trim();
-    const password = String(req.body?.password ?? '');
-    const role = String(req.body?.role ?? 'viewer');
+    const body = req.body || {};
+    const username = String(body.username ?? '').trim();
+    const password = String(body.password ?? '');
+    const role = parseRole(String(body.role ?? 'user'));
     if (!/^[\w.@-]{3,50}$/.test(username)) throw new HttpError(400, "Identifiant invalide (3 à 50 caractères : lettres, chiffres, . _ - @)");
     if (password.length < 8) throw new HttpError(400, 'Mot de passe : 8 caractères minimum');
-    if (!ROLES.includes(role)) throw new HttpError(400, 'Rôle invalide');
+    const perms = parsePermissions(body.permissions);
+    const deviceIds = deviceIdsFrom(body);
     if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(username)) throw new HttpError(409, 'Identifiant déjà utilisé');
-    const info = db.prepare('INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)')
-      .run(username, hashPassword(password), role, Date.now());
+    const id = transaction(db, () => {
+      const info = db.prepare('INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)')
+        .run(username, hashPassword(password), role, Date.now());
+      const newId = Number(info.lastInsertRowid);
+      saveAccess(newId, perms, deviceIds);
+      return newId;
+    });
     res.status(201);
-    return serializeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(Number(info.lastInsertRowid)));
+    return serializeUser(getUserOr404(id));
   }));
 
   const adminCount = () => db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").get().n;
 
   api.put('/users/:id', admin, wrap((req) => {
-    const u = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(req.params.id));
-    if (!u) throw new HttpError(404, 'Utilisateur introuvable');
-    const { role, password } = req.body || {};
-    if (role !== undefined) {
-      if (!ROLES.includes(role)) throw new HttpError(400, 'Rôle invalide');
-      if (u.role === 'admin' && role !== 'admin' && adminCount() <= 1) throw new HttpError(400, 'Il doit rester au moins un administrateur');
-      db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, u.id);
+    const u = getUserOr404(req.params.id);
+    const body = req.body || {};
+    const role = body.role === undefined ? undefined : parseRole(String(body.role));
+    const perms = parsePermissions(body.permissions);
+    const deviceIds = deviceIdsFrom(body);
+    const { password } = body;
+    if (password !== undefined && password !== '' && String(password).length < 8) {
+      throw new HttpError(400, 'Mot de passe : 8 caractères minimum');
     }
-    if (password !== undefined && password !== '') {
-      if (String(password).length < 8) throw new HttpError(400, 'Mot de passe : 8 caractères minimum');
-      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(password)), u.id);
-      db.prepare('DELETE FROM sessions WHERE user_id = ? ').run(u.id);
+    if (role && u.role === 'admin' && role !== 'admin' && adminCount() <= 1) {
+      throw new HttpError(400, 'Il doit rester au moins un administrateur');
     }
-    return serializeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(u.id));
+    transaction(db, () => {
+      if (role) db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, u.id);
+      saveAccess(u.id, perms, deviceIds);
+      if (password !== undefined && password !== '') {
+        db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(password)), u.id);
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+      }
+    });
+    auth.changed(); // droits relus (et connexions fermées si les sessions ont été supprimées)
+    return serializeUser(getUserOr404(u.id));
   }));
 
   api.delete('/users/:id', admin, wrap((req) => {
-    const u = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(req.params.id));
-    if (!u) throw new HttpError(404, 'Utilisateur introuvable');
+    const u = getUserOr404(req.params.id);
     if (u.id === req.user.id) throw new HttpError(400, 'Impossible de supprimer votre propre compte');
     if (u.role === 'admin' && adminCount() <= 1) throw new HttpError(400, 'Il doit rester au moins un administrateur');
-    db.prepare('DELETE FROM users WHERE id = ?').run(u.id);
+    db.prepare('DELETE FROM users WHERE id = ?').run(u.id); // sessions et user_devices : ON DELETE CASCADE
+    auth.changed();
     return { ok: true };
   }));
 
