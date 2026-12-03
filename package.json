@@ -1,7 +1,7 @@
 {
-  "name": "telto-loc",
+  "name": "mairtrack",
   "version": "1.0.0",
-  "description": "Serveur de géolocalisation pour trackers Teltonika FMM920 (Codec 8/8E/16/12, TCP/UDP) avec interface web",
+  "description": "MAirTrack : serveur de géolocalisation pour trackers Teltonika FMM920 (Codec 8/8E/16/12, TCP/UDP) avec interface web",
   "main": "src/index.js",
   "directories": {
     "test": "test"

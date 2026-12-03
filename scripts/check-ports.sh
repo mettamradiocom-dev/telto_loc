@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Vérifie que les ports de Telto Loc sont en écoute et autorisés par le pare-feu.
+# Vérifie que les ports de MAirTrack sont en écoute et autorisés par le pare-feu.
 #
 #   ./scripts/check-ports.sh                    vérification locale
 #   ./scripts/check-ports.sh gps.mondomaine.fr  + test de connexion vers cette adresse
@@ -37,7 +37,7 @@ PORTS=("tcp $HTTP_PORT Interface web")
 [ "$TCP_ENABLED" != "false" ] && PORTS+=("tcp $TCP_PORT Teltonika TCP")
 [ "$UDP_ENABLED" != "false" ] && PORTS+=("udp $UDP_PORT Teltonika UDP")
 
-echo "${B}Telto Loc — vérification des ports${N}"
+echo "${B}MAirTrack — vérification des ports${N}"
 echo "  Web ${HTTP_PORT}/tcp · Teltonika ${TCP_PORT}/tcp · ${UDP_PORT}/udp"
 
 # ------------------------------------------------------------------
@@ -122,7 +122,7 @@ tcp_connect() {
 
 if tcp_connect "$target" "$HTTP_PORT"; then
   code="$(command -v curl >/dev/null && curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://$target:$HTTP_PORT/api/server")"
-  if [ "$code" = 401 ] || [ "$code" = 200 ]; then ok "Interface web joignable sur http://$target:$HTTP_PORT (Telto Loc répond)"
+  if [ "$code" = 401 ] || [ "$code" = 200 ]; then ok "Interface web joignable sur http://$target:$HTTP_PORT (MAirTrack répond)"
   else ok "Port $HTTP_PORT/tcp joignable sur $target${code:+ (HTTP $code)}"; fi
 else
   ko "Port $HTTP_PORT/tcp injoignable sur $target"

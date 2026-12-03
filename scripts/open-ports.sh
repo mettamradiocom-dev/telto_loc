@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ouvre dans le pare-feu les ports de Telto Loc (ufw, firewalld ou iptables).
+# Ouvre dans le pare-feu les ports de MAirTrack (ufw, firewalld ou iptables).
 #
 #   sudo ./scripts/open-ports.sh              ouvre les ports
 #   sudo ./scripts/open-ports.sh --dry-run    affiche les commandes sans les exécuter
@@ -46,7 +46,7 @@ echo
 
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
   echo "Pare-feu détecté : ufw"
-  for p in "${PORTS[@]}"; do run ufw allow "$p" comment "Telto Loc"; done
+  for p in "${PORTS[@]}"; do run ufw allow "$p" comment "MAirTrack"; done
 
 elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
   echo "Pare-feu détecté : firewalld"
@@ -60,7 +60,7 @@ elif command -v iptables >/dev/null 2>&1 && iptables -S INPUT >/dev/null 2>&1; t
     if iptables -C INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null; then
       echo "  règle déjà présente pour $p"
     else
-      run iptables -I INPUT -p "$proto" --dport "$port" -j ACCEPT -m comment --comment "Telto Loc" \
+      run iptables -I INPUT -p "$proto" --dport "$port" -j ACCEPT -m comment --comment "MAirTrack" \
         || run iptables -I INPUT -p "$proto" --dport "$port" -j ACCEPT
     fi
   done

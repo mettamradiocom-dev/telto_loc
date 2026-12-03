@@ -37,7 +37,7 @@ Répondre à l'utilisateur en français.
 
 ## Projet
 
-Telto Loc : serveur Node.js (>= 22.13) qui reçoit les données des trackers Teltonika FMM920 en TCP et UDP
+MAirTrack : serveur Node.js (>= 22.13) qui reçoit les données des trackers Teltonika FMM920 en TCP et UDP
 (Codec 8, 8E, 16 et commandes Codec 12). Il fournit une interface web : carte temps réel (WebSocket),
 historique, matériels, page Connexions (échecs de connexion), utilisateurs avec rôles viewer/operator/admin.
 Stack : Express, ws, base `node:sqlite` intégrée, Leaflet servi localement. Détails : voir `README.md`.

@@ -1,4 +1,4 @@
-# Ouvre dans le pare-feu Windows les ports de Telto Loc.
+# Ouvre dans le pare-feu Windows les ports de MAirTrack.
 # A lancer dans un PowerShell "Executer en tant qu'administrateur" :
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\open-ports.ps1
@@ -24,10 +24,13 @@ function Get-EnvValue($Key, $Default) {
     return $Default
 }
 
+# Supprime les anciennes regles (ancien nom du produit) pour eviter les doublons.
+Get-NetFirewallRule -DisplayName "Telto Loc*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+
 $Ports = @(
-    @{ Proto = "TCP"; Port = [int](Get-EnvValue "HTTP_PORT" 8080); Name = "Telto Loc - Interface web" },
-    @{ Proto = "TCP"; Port = [int](Get-EnvValue "TCP_PORT" 5027);  Name = "Telto Loc - Teltonika TCP" },
-    @{ Proto = "UDP"; Port = [int](Get-EnvValue "UDP_PORT" 5027);  Name = "Telto Loc - Teltonika UDP" }
+    @{ Proto = "TCP"; Port = [int](Get-EnvValue "HTTP_PORT" 8080); Name = "MAirTrack - Interface web" },
+    @{ Proto = "TCP"; Port = [int](Get-EnvValue "TCP_PORT" 5027);  Name = "MAirTrack - Teltonika TCP" },
+    @{ Proto = "UDP"; Port = [int](Get-EnvValue "UDP_PORT" 5027);  Name = "MAirTrack - Teltonika UDP" }
 )
 
 foreach ($p in $Ports) {
@@ -41,4 +44,4 @@ foreach ($p in $Ports) {
 Write-Host ""
 Write-Host "Termine. Verification : powershell -ExecutionPolicy Bypass -File scripts\check-ports.ps1"
 Write-Host "Si le PC est derriere une box : rediriger ces ports vers l'IP locale de ce PC (menu NAT de la box)."
-Write-Host "Pour supprimer les regles : Remove-NetFirewallRule -DisplayName 'Telto Loc*'"
+Write-Host "Pour supprimer les regles : Remove-NetFirewallRule -DisplayName 'MAirTrack*'"

@@ -1,4 +1,4 @@
-# Lance Telto Loc sous Windows.
+# Lance MAirTrack sous Windows.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\start.ps1
 #   (ou double-cliquer sur demarrer.cmd a la racine du projet)
@@ -16,7 +16,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
-try { $Host.UI.RawUI.WindowTitle = "Telto Loc" } catch { }
+try { $Host.UI.RawUI.WindowTitle = "MAirTrack" } catch { }
 
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
@@ -24,7 +24,7 @@ Set-Location $Root
 function Info($m) { Write-Host $m -ForegroundColor Cyan }
 function Fail($m) { Write-Host "ERREUR : $m" -ForegroundColor Red; exit 1 }
 
-Info "=== Telto Loc ==="
+Info "=== MAirTrack ==="
 
 # --- 1. Node.js ----------------------------------------------------------
 $node = Get-Command node -ErrorAction SilentlyContinue
@@ -85,7 +85,7 @@ $busy = Get-NetTCPConnection -LocalPort $httpPort -State Listen -ErrorAction Sil
 if ($busy) {
     $proc = (Get-Process -Id $busy.OwningProcess -ErrorAction SilentlyContinue).ProcessName
     Write-Host "Le port $httpPort est deja utilise par '$proc'." -ForegroundColor Yellow
-    Write-Host "Telto Loc est peut-etre deja lance : http://localhost:$httpPort"
+    Write-Host "MAirTrack est peut-etre deja lance : http://localhost:$httpPort"
     if (-not $NoBrowser) { Start-Process "http://localhost:$httpPort" }
     exit 1
 }

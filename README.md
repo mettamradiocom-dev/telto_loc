@@ -1,4 +1,4 @@
-# Telto Loc
+# MAirTrack
 
 Serveur de géolocalisation pour trackers **Teltonika FMM920** (et autres FMx compatibles), avec interface web.
 
@@ -92,11 +92,11 @@ rediriger / autoriser ces ports dans leur interface.
 ### Docker
 
 ```bash
-docker build -t telto-loc .
+docker build -t mairtrack .
 ```
 
 ```bash
-docker run -d --name telto-loc -p 8080:8080 -p 5027:5027/tcp -p 5027:5027/udp -v telto_data:/data -e PUBLIC_HOST=gps.mondomaine.fr telto-loc
+docker run -d --name mairtrack -p 8080:8080 -p 5027:5027/tcp -p 5027:5027/udp -v telto_data:/data -e PUBLIC_HOST=gps.mondomaine.fr mairtrack
 ```
 
 ### Configuration

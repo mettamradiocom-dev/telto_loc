@@ -1,4 +1,4 @@
-# Verifie que les ports de Telto Loc sont en ecoute et autorises par le pare-feu Windows.
+# Verifie que les ports de MAirTrack sont en ecoute et autorises par le pare-feu Windows.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\check-ports.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\check-ports.ps1 -Target gps.mondomaine.fr
@@ -35,7 +35,7 @@ $Ports = @(
     @{ Proto = "UDP"; Port = $UdpPort;  Label = "Teltonika UDP" }
 )
 
-Write-Host "Telto Loc - verification des ports" -ForegroundColor Cyan
+Write-Host "MAirTrack - verification des ports" -ForegroundColor Cyan
 
 Write-Host "`n1. Ports en ecoute sur cette machine"
 foreach ($p in $Ports) {
