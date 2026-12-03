@@ -18,6 +18,7 @@ const WebSocket = require('ws');
 const { start } = require('../src/index');
 const { generateSelfSigned, defaultNames } = require('../src/tls/selfSigned');
 const { ensureSelfSigned } = require('../src/tls/httpsServer');
+const { createLoginHelper, fetchRequester } = require('./helpers/login');
 
 const cfg = {
   ...require('../src/config'),
@@ -75,7 +76,11 @@ function servedFingerprint(port, ca) {
   });
 }
 
-const login = JSON.stringify({ username: 'admin', password: 'motdepasse-test' });
+/** Requêteur HTTPS pour le helper de connexion (mot de passe puis 2FA). */
+const httpsRequester = (port, ca) => async (urlPath, body) => {
+  const r = await httpsRequest(port, { method: 'POST', urlPath: `/api${urlPath}`, body: JSON.stringify(body), ca });
+  return { status: r.status, setCookie: r.headers['set-cookie'] || [], data: JSON.parse(r.body) };
+};
 
 test('certificat auto-signé : X.509 v3 valide, SAN, dates, extensions', () => {
   const names = defaultNames('gps.exemple.fr', 'Mon-PC');
@@ -155,10 +160,12 @@ test('HTTPS + HTTP en parallèle : login, cookie Secure, WebSocket wss://', asyn
   assert.equal(page.headers['strict-transport-security'], undefined);
   assert.equal((await httpsRequest(httpsPort, { urlPath: '/api/devices', ca })).status, 401);
 
-  // Login HTTPS : cookie Secure
-  const res = await httpsRequest(httpsPort, { method: 'POST', urlPath: '/api/auth/login', body: login, ca });
+  // Login HTTPS (mot de passe puis 2FA) : cookie Secure, posé seulement après le second facteur
+  const logins = createLoginHelper();
+  const res = await logins.login(httpsRequester(httpsPort, ca), 'admin', 'motdepasse-test');
+  assert.equal(res.first.step, 'setup');
   assert.equal(res.status, 200);
-  const setCookie = res.headers['set-cookie'][0];
+  const setCookie = res.setCookie[0];
   assert.match(setCookie, /^__Host-tl_session=/);
   assert.match(setCookie, /; Secure/);
   assert.match(setCookie, /HttpOnly/);
@@ -168,9 +175,10 @@ test('HTTPS + HTTP en parallèle : login, cookie Secure, WebSocket wss://', asyn
   assert.equal(JSON.parse(me.body).user.username, 'admin');
 
   // Login HTTP : pas de Secure (sinon le navigateur ne le renverrait pas en HTTP)
-  const r2 = await fetch(`http://127.0.0.1:${httpPort}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: login });
+  const r2 = await logins.login(fetchRequester(`http://127.0.0.1:${httpPort}/api`), 'admin', 'motdepasse-test');
+  assert.equal(r2.first.step, 'totp');
   assert.equal(r2.status, 200);
-  const httpSetCookie = r2.headers.get('set-cookie');
+  const httpSetCookie = r2.setCookie[0];
   assert.match(httpSetCookie, /^tl_session=/);
   assert.doesNotMatch(httpSetCookie, /Secure/);
   // Le cookie Secure n'est pas reconnu en HTTP (le navigateur ne l'y enverrait d'ailleurs pas)

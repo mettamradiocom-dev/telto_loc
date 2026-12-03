@@ -13,6 +13,7 @@ const { createApi } = require('./api');
 const { startTcpServer } = require('./teltonika/tcpServer');
 const { startUdpServer } = require('./teltonika/udpServer');
 const { startHttpsServer } = require('./tls/httpsServer');
+const { createSessionTimeout } = require('./sessionTimeout');
 
 const ts = () => new Date().toISOString();
 const log = {
@@ -41,6 +42,10 @@ function start(cfg = config) {
   /* ---------------- HTTP ---------------- */
   const app = express();
   app.disable('x-powered-by');
+  // Derrière un reverse proxy local (Caddy…), req.ip = adresse réelle du client (X-Forwarded-For).
+  // L'en-tête n'est pris en compte que s'il vient de 127.0.0.1 / ::1 : un client direct ne peut pas
+  // falsifier son adresse (limite des essais de connexion, journal des connexions).
+  app.set('trust proxy', 'loopback');
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -61,11 +66,15 @@ function start(cfg = config) {
   // mis en cache sur la connexion et relus à chaque modification (auth.changed()) et chaque minute.
   // Même gestionnaire pour ws:// (HTTP) et wss:// (HTTPS).
   const wss = new WebSocketServer({ noServer: true });
+  // Déconnexion automatique : fermeture du dernier onglet et inactivité (src/sessionTimeout.js)
+  const sessionTimeout = createSessionTimeout({ db, cfg, log });
   const onUpgrade = (req, socket, head) => {
     if (!req.url.startsWith('/ws')) return socket.destroy();
     const token = auth.tokenFromRequest(req);
     const user = auth.userFromToken(token);
-    if (!user) {
+    // Session ouverte avant l'activation obligatoire de la 2FA : refusée tant que la 2FA n'est pas configurée
+    const twoFactorOk = user && db.prepare('SELECT totp_enabled FROM users WHERE id = ?').get(user.id)?.totp_enabled === 1;
+    if (!twoFactorOk) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       return socket.destroy();
     }
@@ -75,6 +84,7 @@ function start(cfg = config) {
       ws.access = auth.deviceAccess(user);
       ws.isAlive = true;
       ws.on('pong', () => { ws.isAlive = true; });
+      sessionTimeout.attach(ws);
       wss.emit('connection', ws, req);
     });
   };
@@ -171,6 +181,7 @@ function start(cfg = config) {
   const udp = cfg.udpEnabled ? startUdpServer(manager, { host: cfg.trackerHost, port: cfg.udpPort }, log) : null;
 
   const stop = () => {
+    sessionTimeout.stop();
     manager.close();
     for (const ws of wss.clients) ws.terminate();
     server.close();
@@ -180,7 +191,7 @@ function start(cfg = config) {
     db.close();
   };
 
-  return { app, server, https: httpsCtl ? httpsCtl.server : null, httpsControl: httpsCtl, db, manager, tcp, udp, stop };
+  return { app, server, https: httpsCtl ? httpsCtl.server : null, httpsControl: httpsCtl, db, auth, manager, sessionTimeout, tcp, udp, stop };
 }
 
 if (require.main === module) {

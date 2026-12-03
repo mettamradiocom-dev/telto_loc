@@ -69,11 +69,23 @@
     }
     const res = await fetch(`/api${path}`, opts);
     const data = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
-    if (res.status === 401 && path !== '/auth/login') {
-      showLogin();
+    // Étapes de connexion (mot de passe, code) : un 401 est une erreur de saisie, pas une session expirée
+    if (res.status === 401 && !path.startsWith('/auth/login')) {
+      // Session supprimée côté serveur alors que l'interface était ouverte : message à l'écran de connexion
+      showLogin(state.user ? 'expired' : null);
       throw new Error('Session expirée');
     }
-    if (!res.ok) throw new Error(data?.error || `Erreur ${res.status}`);
+    if (res.status === 403 && data?.twoFactorRequired) {
+      // Session ouverte avant la mise en place de la double authentification : configuration à la connexion
+      showLogin();
+      $('#login-error').textContent = data.error;
+      throw new Error(data.error);
+    }
+    if (!res.ok) {
+      const err = new Error(data?.error || `Erreur ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
     return data;
   }
 
@@ -84,14 +96,226 @@
   };
 
   /* ------------------------------------------------------------ */
+  /* Déconnexion automatique (inactivité)                          */
+  /* ------------------------------------------------------------ */
+
+  /**
+   * Le serveur fait foi (src/sessionTimeout.js) : il supprime la session après IDLE_TIMEOUT_MINUTES
+   * sans activité signalée, ou PAGE_CLOSE_LOGOUT_SECONDS après la fermeture du dernier onglet.
+   * Cette partie :
+   *  - signale l'activité par le WebSocket ({ type: 'activity' }), au plus une fois par minute ;
+   *  - affiche un avertissement avec compte à rebours 1 min avant l'expiration ;
+   *  - partage l'activité entre les onglets (BroadcastChannel, et localStorage en secours) pour qu'une
+   *    action dans un onglet garde les autres connectés ;
+   *  - affiche la raison de la déconnexion à l'écran de connexion.
+   * Actions comptées : clic / appui (souris, stylet, doigt), touche, molette, toucher. Le défilement
+   * passe par ces actions (molette, doigt, clavier, barre de défilement). Le simple mouvement de souris
+   * et l'évènement « scroll » ne comptent pas : une souris qui bouge seule (vibration, logiciel
+   * « anti-veille ») ou un défilement provoqué par la page garderait sinon la session ouverte
+   * indéfiniment devant un écran de suivi sans personne. Les requêtes automatiques (rafraîchissements,
+   * répétition des commandes) ne passent pas par ici et ne comptent donc pas.
+   */
+  const autoLogout = (() => {
+    const EVENTS = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
+    const STORE_ACTIVITY = 'tl_last_activity';
+    const STORE_EVENT = 'tl_session_event';
+    let cfg = { idleTimeoutMinutes: 0, pageCloseLogoutSeconds: 0 };
+    let idleMs = 0;
+    let warnMs = 60000;
+    let sendEveryMs = 60000;
+    let running = false;
+    let lastAction = 0; // dernière action de l'utilisateur, tous onglets confondus
+    let lastSent = 0; // dernier signalement au serveur depuis cet onglet
+    let sendTimer = null;
+    let tick = null;
+    let banner = null;
+    let channel = null;
+
+    const storeGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+    const storeSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* stockage indisponible */ } };
+
+    const duration = (ms) => {
+      if (ms >= 60000) {
+        const min = Math.round(ms / 6000) / 10;
+        return `${String(min).replace('.', ',')} min`;
+      }
+      return `${Math.round(ms / 1000)} s`;
+    };
+
+    function message(reason) {
+      if (reason === 'idle') return `Session expirée après ${duration(idleMs || cfg.idleTimeoutMinutes * 60000)} d'inactivité. Veuillez vous reconnecter.`;
+      if (reason === 'page_closed') {
+        return `Session fermée : aucune page MAirTrack n'est restée ouverte pendant ${duration(cfg.pageCloseLogoutSeconds * 1000)}. Veuillez vous reconnecter.`;
+      }
+      if (reason === 'manual') return 'Vous avez été déconnecté (déconnexion depuis un autre onglet).';
+      return 'Votre session a expiré. Veuillez vous reconnecter.';
+    }
+
+    /** Message à l'écran de connexion (élément créé au besoin, au-dessus des erreurs de connexion). */
+    function showNotice(reason) {
+      let el = $('#login-notice');
+      if (!reason) { if (el) el.classList.add('hidden'); return; }
+      if (!el) {
+        el = document.createElement('p');
+        el.id = 'login-notice';
+        el.className = 'login-notice';
+        el.setAttribute('role', 'status');
+        const anchor = $('#login-error');
+        if (anchor) anchor.parentNode.insertBefore(el, anchor);
+        else $('#login-screen').prepend(el);
+      }
+      el.textContent = message(reason);
+      el.classList.remove('hidden');
+    }
+
+    /* --- Partage entre onglets --- */
+    function share(msg) {
+      try { channel?.postMessage(msg); } catch { /* ignoré */ }
+      if (msg.type === 'activity') storeSet(STORE_ACTIVITY, String(msg.at));
+      else storeSet(STORE_EVENT, JSON.stringify({ ...msg, at: Date.now() }));
+    }
+    function onPeer(msg) {
+      if (!msg || !running) return;
+      if (msg.type === 'activity' && Number(msg.at) > lastAction) {
+        lastAction = Number(msg.at);
+        check();
+      } else if (msg.type === 'logout' && state.user) {
+        showLogin(msg.reason);
+      }
+    }
+    try {
+      channel = new BroadcastChannel('mairtrack-session');
+      channel.onmessage = (e) => onPeer(e.data);
+    } catch { channel = null; }
+    window.addEventListener('storage', (e) => {
+      try {
+        if (e.key === STORE_ACTIVITY && e.newValue) onPeer({ type: 'activity', at: Number(e.newValue) });
+        else if (e.key === STORE_EVENT && e.newValue && !channel) onPeer(JSON.parse(e.newValue));
+      } catch { /* ignoré */ }
+    });
+
+    /* --- Signalement au serveur --- */
+    function sendNow() {
+      clearTimeout(sendTimer);
+      sendTimer = null;
+      if (!running) return;
+      const ws = state.ws;
+      if (ws && ws.readyState === 1) {
+        ws.send(JSON.stringify({ type: 'activity' }));
+        lastSent = Date.now();
+      } else {
+        sendTimer = setTimeout(sendNow, 2000); // WebSocket en cours de (re)connexion
+      }
+    }
+    /** Au plus un envoi par intervalle ; une action pendant l'intervalle est envoyée à sa fin. */
+    function scheduleSend(force = false) {
+      const wait = force ? 0 : lastSent + sendEveryMs - Date.now();
+      if (wait <= 0) return sendNow();
+      if (!sendTimer) sendTimer = setTimeout(sendNow, wait);
+    }
+
+    function onUserAction() {
+      if (!running || !idleMs) return;
+      const now = Date.now();
+      const warned = !!banner && !banner.classList.contains('hidden');
+      if (!warned && now - lastAction < 1000) return; // molette, frappe : une fois par seconde suffit
+      lastAction = now;
+      share({ type: 'activity', at: now });
+      scheduleSend(warned); // avertissement affiché : envoi immédiat
+      check();
+    }
+
+    /* --- Avertissement --- */
+    function ensureBanner() {
+      if (banner) return banner;
+      banner = document.createElement('div');
+      banner.className = 'idle-warning hidden';
+      banner.setAttribute('role', 'alertdialog');
+      banner.setAttribute('aria-live', 'assertive');
+      banner.setAttribute('aria-labelledby', 'idle-warning-text');
+      banner.innerHTML = `<p id="idle-warning-text">Vous allez être déconnecté dans <strong class="idle-count">60 s</strong> faute d'activité.</p>
+        <button type="button" class="btn primary idle-stay">Rester connecté</button>`;
+      banner.querySelector('.idle-stay').addEventListener('click', () => {
+        lastAction = Date.now();
+        share({ type: 'activity', at: lastAction });
+        scheduleSend(true);
+        check();
+      });
+      document.body.appendChild(banner);
+      return banner;
+    }
+    function hideWarning() { if (banner) banner.classList.add('hidden'); }
+
+    function check() {
+      if (!running || !idleMs) return;
+      const stored = Number(storeGet(STORE_ACTIVITY)) || 0;
+      if (stored > lastAction && stored <= Date.now()) lastAction = stored;
+      const left = lastAction + idleMs - Date.now();
+      if (left <= 0) return expire();
+      if (left > warnMs) return hideWarning();
+      const b = ensureBanner();
+      b.querySelector('.idle-count').textContent = `${Math.ceil(left / 1000)} s`;
+      if (b.classList.contains('hidden')) {
+        b.classList.remove('hidden');
+        b.querySelector('.idle-stay').focus({ preventScroll: true });
+      }
+    }
+
+    /** Délai écoulé dans cet onglet : déconnexion sans attendre le prochain passage du serveur. */
+    function expire() {
+      share({ type: 'logout', reason: 'idle' });
+      showLogin('idle');
+      fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    }
+
+    for (const ev of EVENTS) document.addEventListener(ev, onUserAction, { capture: true, passive: true });
+    // Onglet fermé avec une action non encore signalée : envoi immédiat
+    window.addEventListener('pagehide', () => { if (sendTimer && running) sendNow(); });
+
+    return {
+      /** Après connexion : session = { idleTimeoutMinutes, pageCloseLogoutSeconds } (GET /api/server). */
+      start(session) {
+        cfg = { ...cfg, ...(session || {}) };
+        idleMs = Math.max(0, Number(cfg.idleTimeoutMinutes) || 0) * 60000;
+        warnMs = Math.min(60000, idleMs / 2);
+        sendEveryMs = Math.min(60000, Math.max(1000, idleMs / 4));
+        showNotice(null);
+        hideWarning();
+        clearInterval(tick);
+        running = true;
+        if (!idleMs) return;
+        // L'ouverture ou le rechargement de la page est une action de l'utilisateur
+        lastAction = Date.now();
+        lastSent = 0;
+        share({ type: 'activity', at: lastAction });
+        scheduleSend(true);
+        tick = setInterval(check, 1000);
+      },
+      /** Retour à l'écran de connexion ; reason : raison affichée (idle, page_closed, manual, expired…). */
+      stop(reason) {
+        running = false;
+        clearInterval(tick);
+        clearTimeout(sendTimer);
+        tick = sendTimer = null;
+        hideWarning();
+        if (reason) showNotice(reason);
+      },
+      shareLogout(reason) { share({ type: 'logout', reason }); },
+    };
+  })();
+
+  /* ------------------------------------------------------------ */
   /* Connexion                                                     */
   /* ------------------------------------------------------------ */
 
-  function showLogin() {
+  /** reason (facultatif) : raison de la déconnexion affichée à l'écran de connexion (voir autoLogout). */
+  function showLogin(reason = null) {
     if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
+    autoLogout.stop(reason);
     state.user = null;
     $('#app').classList.add('hidden');
     $('#login-screen').classList.remove('hidden');
+    resetLoginFlow();
   }
 
   /* Thème : auto / clair / sombre (clé tl_theme) */
@@ -111,21 +335,235 @@
   }));
   applyTheme(currentTheme());
 
+  /* ------------------------------------------------------------ */
+  /* Connexion en deux étapes : mot de passe puis double authentification (obligatoire)          */
+  /* ------------------------------------------------------------ */
+
+  // challenge : jeton de l'étape 2 renvoyé par le serveur après le mot de passe (5 min, sans session)
+  const loginFlow = { challenge: null, username: '', recoveryMode: false, busy: false };
+  const LOGIN_CARDS = ['#login-form', '#totp-form', '#setup-form', '#recovery-screen'];
+
+  function showLoginCard(sel) {
+    LOGIN_CARDS.forEach((c) => $(c).classList.toggle('hidden', c !== sel));
+    const input = $(`${sel} input:not([type=checkbox])`);
+    if (input) setTimeout(() => input.focus(), 0);
+  }
+
+  /** Retour à l'écran du mot de passe (déconnexion, étape expirée, blocage) ; error : message à afficher ('' efface). */
+  function resetLoginFlow(error = null) {
+    loginFlow.challenge = null;
+    loginFlow.recoveryMode = false;
+    ['#totp-form', '#setup-form'].forEach((f) => $(f).reset());
+    ['#totp-error', '#setup-error'].forEach((el) => { $(el).textContent = ''; });
+    $('#recovery-panel').innerHTML = '';
+    if (error !== null) $('#login-error').textContent = error;
+    showLoginCard('#login-form');
+  }
+  $$('[data-login-back]').forEach((b) => b.addEventListener('click', () => resetLoginFlow('')));
+
+  /** Copie dans le presse-papiers (repli sans API Clipboard, ex. page en HTTP sur le réseau local). */
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch { /* repli ci-dessous */ }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    ta.remove();
+    return ok;
+  }
+
+  const groupKey = (secret) => String(secret).replace(/(.{4})(?=.)/g, '$1 ');
+
+  /** QR code de l'URL otpauth:// (module public/js/qr.js) ; sans module, seule la clé texte est proposée. */
+  function renderQr(el, otpauthUrl) {
+    let svg = '';
+    try { if (window.MAirQR && typeof window.MAirQR.toSvg === 'function') svg = window.MAirQR.toSvg(otpauthUrl, { ecc: 'M', margin: 4 }); } catch { svg = ''; }
+    el.innerHTML = svg;
+    el.classList.toggle('hidden', !svg);
+    return !!svg;
+  }
+
+  /** Affiche l'étape de configuration (secret proposé par le serveur). Utilisé à la connexion et dans Paramètres. */
+  function fillSetup(root, { secret, otpauthUrl }) {
+    const hasQr = renderQr($('.qr-frame', root), otpauthUrl);
+    $('[data-setup-intro]', root).textContent = hasQr
+      ? 'Impossible de scanner\u00a0? Saisissez cette clé (type «\u00a0basé sur l\'heure\u00a0»)\u00a0:'
+      : 'Dans l\'application, choisissez «\u00a0Saisir une clé de configuration\u00a0» (type «\u00a0basé sur l\'heure\u00a0») et entrez\u00a0:';
+    $('[data-setup-key]', root).textContent = groupKey(secret);
+    $('[data-setup-copy]', root).onclick = async () => toast(await copyText(secret) ? 'Clé copiée' : 'Copie impossible : recopiez la clé', '');
+  }
+
+  function recoveryText(codes, username) {
+    return [
+      'MAirTrack — codes de secours de double authentification',
+      `Compte : ${username}`,
+      `Générés le : ${new Date().toLocaleString('fr-FR')}`,
+      '',
+      ...codes.map((c, i) => `${String(i + 1).padStart(2, ' ')}. ${c}`),
+      '',
+      'Chaque code ne peut servir qu\'une seule fois, à la place du code de l\'application.',
+      'Conservez-les en lieu sûr (gestionnaire de mots de passe, papier rangé).',
+      '',
+    ].join('\r\n');
+  }
+
+  /** Bloc des codes de secours avec Copier / Télécharger .txt / Imprimer. */
+  function recoveryPanel(container, codes, username) {
+    container.innerHTML = `
+      <p class="muted small">Ces codes remplacent l'application d'authentification si vous perdez votre téléphone.
+        <b>Ils ne seront plus affichés.</b> Chaque code ne sert qu'une fois.</p>
+      <ol class="recovery-codes">${codes.map((c) => `<li><code>${esc(c)}</code></li>`).join('')}</ol>
+      <div class="row recovery-actions">
+        <button type="button" class="btn small" data-rc="copy">Copier</button>
+        <button type="button" class="btn small" data-rc="download">Télécharger .txt</button>
+        <button type="button" class="btn small" data-rc="print">Imprimer</button>
+      </div>`;
+    const text = recoveryText(codes, username);
+    $('[data-rc=copy]', container).addEventListener('click', async () => toast(await copyText(text) ? 'Codes copiés' : 'Copie impossible : recopiez les codes', ''));
+    $('[data-rc=download]', container).addEventListener('click', () => {
+      const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+      const a = Object.assign(document.createElement('a'), { href: url, download: `mairtrack-codes-secours-${username}.txt` });
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    $('[data-rc=print]', container).addEventListener('click', () => {
+      document.body.classList.add('printing-codes');
+      container.closest('.login-card, .modal')?.classList.add('print-target');
+      window.print();
+      document.body.classList.remove('printing-codes');
+      $$('.print-target').forEach((el) => el.classList.remove('print-target'));
+    });
+  }
+
+  /** Code saisi : chiffres sans espaces ; code de secours tel quel. */
+  const cleanCode = (v, recovery = false) => (recovery ? String(v || '').trim() : String(v || '').replace(/\s/g, ''));
+
+  /** Erreur d'une étape 2 : étape expirée ou blocage -> retour au mot de passe ; sinon message sur place. */
+  function stepError(err, el, input) {
+    if (err.status === 429 || /expirée/.test(err.message) || err.status === 409) {
+      resetLoginFlow(err.message);
+      return;
+    }
+    $(el).textContent = err.message;
+    input.select();
+  }
+
   $('#login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (loginFlow.busy) return;
     const f = new FormData(e.target);
     $('#login-error').textContent = '';
+    loginFlow.busy = true;
     try {
-      const { user } = await api('/auth/login', { method: 'POST', body: { username: f.get('username'), password: f.get('password') } });
-      e.target.reset();
-      await boot(user);
+      const r = await api('/auth/login', { method: 'POST', body: { username: f.get('username'), password: f.get('password') } });
+      e.target.password.value = '';
+      loginFlow.challenge = r.challenge;
+      loginFlow.username = String(f.get('username') || '').trim();
+      if (r.step === 'setup') {
+        fillSetup($('#setup-form'), r);
+        showLoginCard('#setup-form');
+      } else {
+        setRecoveryMode(false);
+        showLoginCard('#totp-form');
+      }
     } catch (err) {
       $('#login-error').textContent = err.message;
+    } finally {
+      loginFlow.busy = false;
     }
   });
 
+  function setRecoveryMode(on) {
+    loginFlow.recoveryMode = on;
+    const input = $('#totp-code');
+    input.value = '';
+    $('#totp-error').textContent = '';
+    $('#totp-label').textContent = on ? 'Code de secours' : 'Code à 6 chiffres';
+    $('#totp-help').innerHTML = on
+      ? 'Saisissez l\'un de vos codes de secours (format <code>xxxx-xxxx</code>). Il ne pourra plus resservir.'
+      : 'Ouvrez votre application d\'authentification (Google Authenticator, Microsoft Authenticator…) et saisissez le code à 6 chiffres affiché pour <b>MAirTrack</b>.';
+    input.setAttribute('inputmode', on ? 'text' : 'numeric');
+    input.setAttribute('autocomplete', on ? 'off' : 'one-time-code');
+    input.setAttribute('pattern', on ? '[A-Za-z0-9 \\-]{8,11}' : '[0-9 ]{6,7}');
+    input.setAttribute('maxlength', on ? '11' : '7');
+    input.setAttribute('placeholder', on ? 'xxxx-xxxx' : '123456');
+    $('#totp-recovery-toggle').textContent = on ? 'Utiliser le code de l\'application' : 'Utiliser un code de secours';
+    input.focus();
+  }
+  $('#totp-recovery-toggle').addEventListener('click', () => setRecoveryMode(!loginFlow.recoveryMode));
+
+  // 6 chiffres saisis (ou collés) : validation automatique
+  const autoSubmit = (form, input, isRecovery) => input.addEventListener('input', () => {
+    if (!isRecovery() && /^\d{6}$/.test(cleanCode(input.value)) && !loginFlow.busy) form.requestSubmit();
+  });
+  autoSubmit($('#totp-form'), $('#totp-code'), () => loginFlow.recoveryMode);
+  autoSubmit($('#setup-form'), $('#setup-code'), () => false);
+
+  $('#totp-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (loginFlow.busy) return;
+    const input = $('#totp-code');
+    $('#totp-error').textContent = '';
+    loginFlow.busy = true;
+    try {
+      const r = await api('/auth/login/totp', { method: 'POST', body: { challenge: loginFlow.challenge, code: cleanCode(input.value, loginFlow.recoveryMode) } });
+      resetLoginFlow('');
+      $('#login-form').reset();
+      await boot(r.user);
+      if (r.recoveryCodeUsed) {
+        const n = r.recoveryCodesLeft;
+        toast(`Code de secours utilisé : il en reste ${n}.${n <= 3 ? ' Générez-en de nouveaux dans Paramètres.' : ''}`, n <= 3 ? 'error' : '');
+      }
+    } catch (err) {
+      stepError(err, '#totp-error', input);
+    } finally {
+      loginFlow.busy = false;
+    }
+  });
+
+  $('#setup-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (loginFlow.busy) return;
+    const input = $('#setup-code');
+    $('#setup-error').textContent = '';
+    loginFlow.busy = true;
+    try {
+      const r = await api('/auth/login/setup', { method: 'POST', body: { challenge: loginFlow.challenge, code: cleanCode(input.value) } });
+      loginFlow.challenge = null;
+      // Session ouverte : codes de secours à conserver avant d'entrer
+      recoveryPanel($('#recovery-panel'), r.recoveryCodes, r.user.username);
+      $('#recovery-kept').checked = false;
+      $('#recovery-continue').disabled = true;
+      $('#recovery-continue').onclick = async () => {
+        resetLoginFlow('');
+        $('#login-form').reset();
+        await boot(r.user);
+        toast('Double authentification activée');
+      };
+      showLoginCard('#recovery-screen');
+    } catch (err) {
+      stepError(err, '#setup-error', input);
+    } finally {
+      loginFlow.busy = false;
+    }
+  });
+  $('#recovery-kept').addEventListener('change', (e) => { $('#recovery-continue').disabled = !e.target.checked; });
+
   $('#logout-btn').addEventListener('click', async () => {
     await api('/auth/logout', { method: 'POST' }).catch(() => {});
+    autoLogout.shareLogout('manual'); // les autres onglets reviennent aussi à l'écran de connexion
     showLogin();
   });
 
@@ -144,6 +582,7 @@
     applyPermissions();
 
     state.server = await api('/server');
+    autoLogout.start(state.server.session);
     const devices = await api('/devices');
     state.devices = new Map(devices.map((d) => [d.id, d]));
     initMap();
@@ -186,8 +625,10 @@
     const ws = new WebSocket(`${proto}://${location.host}/ws`);
     state.ws = ws;
     ws.onopen = () => $('#ws-status').classList.add('on');
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       $('#ws-status').classList.remove('on');
+      // 4001 : session supprimée par le serveur (inactivité, fermeture, déconnexion ailleurs)
+      if (ev.code === 4001 && state.user) return showLogin(ev.reason || 'expired');
       if (state.user) setTimeout(async () => {
         try {
           const devices = await api('/devices');
@@ -220,6 +661,8 @@
         onCommandEvent(msg.command);
       } else if (msg.type === 'failure') {
         onFailureEvent(msg.failure);
+      } else if (msg.type === 'logout') {
+        showLogin(msg.reason); // envoyé juste avant la fermeture (code 4001)
       }
     };
   }
@@ -665,9 +1108,11 @@
   /* Modale                                                        */
   /* ------------------------------------------------------------ */
 
-  function openModal({ title, body, okLabel = 'Enregistrer', onSubmit, wide = false }) {
+  /** onSubmit peut retourner une fonction : appelée après la fermeture (enchaînement d'étapes). */
+  function openModal({ title, body, okLabel = 'Enregistrer', onSubmit, wide = false, hideCancel = false }) {
     const dlg = $('#modal');
     dlg.classList.toggle('wide', wide);
+    $('#modal-form button[value=cancel]').classList.toggle('hidden', hideCancel);
     $('#modal-title').textContent = title;
     $('#modal-body').innerHTML = body;
     $('#modal-error').textContent = '';
@@ -677,8 +1122,9 @@
       if (e.submitter && e.submitter.value === 'cancel') return;
       e.preventDefault();
       try {
-        await onSubmit(new FormData(form));
+        const next = await onSubmit(new FormData(form));
         dlg.close();
+        if (typeof next === 'function') next();
       } catch (err) {
         $('#modal-error').textContent = err.message;
       }
@@ -843,13 +1289,21 @@
         action = `<button class="btn small primary" data-fadopt="${esc(f.imei)}" data-transport="${esc(f.transport)}">Ajouter</button>`;
       } else if (device && ['transport_mismatch', 'disabled'].includes(f.kind) && can('edit_devices')) {
         action = `<button class="btn small" data-fedit="${device.id}">Modifier la fiche</button>`;
+      } else if (f.kind === 'login_locked' && f.lockedUntil && can('admin')) {
+        action = `<button class="btn small primary" data-funlock="${f.id}">Débloquer</button>`;
       }
+      const lockInfo = f.kind === 'login_locked'
+        ? `<div class="hint">${f.lockedUntil ? `<span class="badge danger">Bloqué jusqu'à ${esc(new Date(f.lockedUntil).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }))}</span>` : '<span class="badge off">Blocage terminé</span>'}</div>`
+        : '';
+      const who = f.transport === 'web'
+        ? (f.username ? `<span class="mono">${esc(f.username)}</span><div class="muted small">compte (identifiant saisi)</div>` : '<span class="muted">—</span>')
+        : f.imei ? `<span class="mono">${esc(f.imei)}</span>${device ? `<div class="muted small">${esc(device.name)}</div>` : ''}` : '<span class="muted">—</span>';
       return `<tr data-id="${f.id}" class="${f.id === failuresState.flashId ? 'flash' : ''}">
         <td>${esc(fmtDate(f.lastSeen))}<div class="muted small">${esc(ago(f.lastSeen))}</div></td>
         <td><span class="badge k-${esc(f.kind)}">${esc(f.label)}</span></td>
         <td><span class="mono">${esc(f.address)}</span><div class="muted small">${esc(f.transport.toUpperCase())}${f.lastPort ? ` · port source ${f.lastPort}` : ''}</div></td>
-        <td>${f.imei ? `<span class="mono">${esc(f.imei)}</span>${device ? `<div class="muted small">${esc(device.name)}</div>` : ''}` : '<span class="muted">—</span>'}</td>
-        <td class="detail">${esc(f.message)}
+        <td>${who}</td>
+        <td class="detail">${esc(f.message)}${lockInfo}
           ${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ''}
           ${f.sample ? `<details><summary>Octets reçus</summary><div class="hex">${esc(f.sample)}</div></details>` : ''}</td>
         <td>${f.attempts}<div class="muted small">depuis ${esc(fmtDate(f.firstSeen))}</div></td>
@@ -863,6 +1317,13 @@
     $$('[data-fdel]').forEach((b) => b.addEventListener('click', async () => {
       try {
         await api(`/connection-failures/${b.dataset.fdel}`, { method: 'DELETE' });
+        renderFailuresPage();
+      } catch (err) { toast(err.message, 'error'); }
+    }));
+    $$('[data-funlock]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        await api(`/connection-failures/${b.dataset.funlock}/unlock`, { method: 'POST' });
+        toast('Connexion débloquée (compte et adresse)');
         renderFailuresPage();
       } catch (err) { toast(err.message, 'error'); }
     }));
@@ -902,6 +1363,17 @@
     return `<span title="${esc(names.join(', '))}">${n} tracker${n > 1 ? 's' : ''}</span>`;
   }
 
+  const fmtTime = (t) => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+
+  /** Double authentification et blocage de connexion d'un compte. */
+  function userSecurityHtml(u) {
+    const tfa = u.twoFactor
+      ? `<span class="badge ok" title="${u.recoveryCodesLeft} code(s) de secours restant(s)">2FA activée</span>`
+      : '<span class="badge warn" title="Configuration demandée à la prochaine connexion">2FA à configurer</span>';
+    const lock = u.lockedUntil ? `<span class="badge danger" title="Trop d'échecs de connexion">Bloqué jusqu'à ${esc(fmtTime(u.lockedUntil))}</span>` : '';
+    return `<div class="perm-badges">${tfa}${lock}</div>`;
+  }
+
   async function renderUsersPage() {
     try {
       const users = await api('/users');
@@ -910,10 +1382,13 @@
           <td><span class="badge ${u.role === 'admin' ? 'role-admin' : ''}">${esc(ROLE_LABEL[u.role] || u.role)}</span></td>
           <td>${userRightsHtml(u)}</td>
           <td>${userAccessHtml(u)}</td>
+          <td>${userSecurityHtml(u)}</td>
           <td>${esc(fmtDate(u.createdAt))}</td>
           <td>${esc(fmtDate(u.lastLogin))}</td>
           <td class="actions">
             <button class="btn small" data-uedit="${u.id}">Modifier</button>
+            ${u.lockedUntil ? `<button class="btn small primary" data-uunlock="${u.id}">Débloquer</button>` : ''}
+            ${u.twoFactor ? `<button class="btn small" data-u2fa="${u.id}">Réinitialiser la 2FA</button>` : ''}
             ${u.id !== state.user.id ? `<button class="btn small danger" data-udel="${u.id}">Supprimer</button>` : ''}
           </td></tr>`).join('');
       $$('[data-uedit]').forEach((b) => b.addEventListener('click', () => userForm(users.find((u) => u.id === Number(b.dataset.uedit)))));
@@ -921,6 +1396,26 @@
         const u = users.find((x) => x.id === Number(b.dataset.udel));
         if (!confirm(`Supprimer l'utilisateur « ${u.username} » ?`)) return;
         try { await api(`/users/${u.id}`, { method: 'DELETE' }); renderUsersPage(); } catch (err) { toast(err.message, 'error'); }
+      }));
+      $$('[data-u2fa]').forEach((b) => b.addEventListener('click', async () => {
+        const u = users.find((x) => x.id === Number(b.dataset.u2fa));
+        const self = u.id === state.user.id;
+        if (!confirm(`Réinitialiser la double authentification de « ${u.username} » ?\n\n`
+          + `${self ? 'Vous serez déconnecté et devrez' : 'Ses sessions seront fermées et il devra'} reconfigurer une application `
+          + `d'authentification à la prochaine connexion. Ses codes de secours seront invalidés.`)) return;
+        try {
+          await api(`/users/${u.id}/reset-2fa`, { method: 'POST' });
+          toast(`2FA de « ${u.username} » réinitialisée`);
+          renderUsersPage();
+        } catch (err) { toast(err.message, 'error'); }
+      }));
+      $$('[data-uunlock]').forEach((b) => b.addEventListener('click', async () => {
+        const u = users.find((x) => x.id === Number(b.dataset.uunlock));
+        try {
+          await api(`/users/${u.id}/unlock`, { method: 'POST' });
+          toast(`« ${u.username} » débloqué`);
+          renderUsersPage();
+        } catch (err) { toast(err.message, 'error'); }
       }));
     } catch (err) {
       toast(err.message, 'error');
@@ -1031,7 +1526,86 @@
   /* Page Paramètres                                               */
   /* ------------------------------------------------------------ */
 
+  /** Carte « Double authentification » des paramètres. */
+  async function renderTwoFactorCard() {
+    try {
+      const st = await api('/auth/2fa');
+      const n = st.recoveryCodesLeft;
+      $('#twofa-status').innerHTML = kv([
+        ['État', st.enabled ? '<span class="badge ok">Activée</span>' : '<span class="badge warn">À configurer</span>'],
+        ['Codes de secours restants', `<span class="badge ${n === 0 ? 'danger' : n <= 3 ? 'warn' : ''}">${n} sur 10</span>`],
+      ]);
+    } catch (err) {
+      $('#twofa-status').textContent = err.message;
+    }
+  }
+
+  /** Fenêtre affichant des codes de secours tout juste générés (une seule fois). */
+  function showRecoveryModal(codes, title) {
+    openModal({
+      title,
+      body: `<div id="modal-recovery"></div>
+        <label class="inline confirm-kept"><input type="checkbox" name="kept" required> J'ai conservé mes codes de secours</label>`,
+      okLabel: 'Terminé',
+      hideCancel: true,
+      onSubmit: async () => { renderTwoFactorCard(); },
+    });
+    recoveryPanel($('#modal-recovery'), codes, state.user.username);
+  }
+
+  $('#twofa-regen').addEventListener('click', () => openModal({
+    title: 'Nouveaux codes de secours',
+    body: `<p class="muted small">Les codes de secours actuels seront invalidés. Saisissez le code à 6 chiffres affiché par votre
+        application d'authentification.</p>
+      <label>Code de l'application <input name="code" class="code-input" autocomplete="one-time-code" inputmode="numeric"
+        pattern="[0-9 ]{6,7}" maxlength="7" placeholder="123456" required></label>`,
+    okLabel: 'Générer',
+    onSubmit: async (f) => {
+      const r = await api('/auth/2fa/recovery-codes', { method: 'POST', body: { code: cleanCode(f.get('code')) } });
+      return () => showRecoveryModal(r.recoveryCodes, 'Vos nouveaux codes de secours');
+    },
+  }));
+
+  $('#twofa-reconfigure').addEventListener('click', () => openModal({
+    title: 'Changer de téléphone / d\'application',
+    body: `<p class="muted small">Pour associer une nouvelle application d'authentification, confirmez votre identité. Si vous n'avez
+        plus l'ancien téléphone, utilisez un code de secours.</p>
+      <label>Mot de passe <input type="password" name="password" autocomplete="current-password" required></label>
+      <label>Code actuel (application) ou code de secours <input name="code" autocomplete="off" maxlength="11" placeholder="123456 ou xxxx-xxxx" required></label>`,
+    okLabel: 'Continuer',
+    onSubmit: async (f) => {
+      const raw = String(f.get('code') || '').trim();
+      const r = await api('/auth/2fa/reconfigure', { method: 'POST', body: { password: f.get('password'), code: /^[\d\s]+$/.test(raw) ? cleanCode(raw) : raw } });
+      const openSetupStep = () => openModal({
+        title: 'Nouvelle application d\'authentification',
+        wide: true,
+        body: `<p class="muted small">Dans la nouvelle application (Google Authenticator, Microsoft Authenticator…), ajoutez un compte
+            en scannant ce QR code. L'ancienne application cessera de fonctionner après validation.</p>
+          <div class="setup-inline">
+            <div class="qr-frame"></div>
+            <div class="setup-key-box">
+              <span class="muted small" data-setup-intro></span>
+              <div class="row"><code class="setup-key" data-setup-key></code><button type="button" class="btn small" data-setup-copy>Copier</button></div>
+            </div>
+          </div>
+          <label>Code affiché par la nouvelle application <input name="code" class="code-input" autocomplete="one-time-code"
+            inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" placeholder="123456" required></label>`,
+        okLabel: 'Valider',
+        onSubmit: async (f2) => {
+          const c = await api('/auth/2fa/reconfigure/confirm', { method: 'POST', body: { challenge: r.challenge, code: cleanCode(f2.get('code')) } });
+          toast('Nouvelle application d\'authentification enregistrée');
+          return () => showRecoveryModal(c.recoveryCodes, 'Vos nouveaux codes de secours');
+        },
+      });
+      return () => {
+        openSetupStep();
+        fillSetup($('#modal-body'), r);
+      };
+    },
+  }));
+
   function renderSettingsPage() {
+    renderTwoFactorCard();
     const s = state.server;
     const host = s.publicHost || location.hostname;
     $('#server-info').innerHTML = kv([

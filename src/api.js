@@ -1,11 +1,14 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const express = require('express');
 const { hashPassword, verifyPassword, storedPermissions, ROLES, PERMISSIONS } = require('./auth');
 const { transaction } = require('./db');
 const { serializeCommand } = require('./deviceManager');
 const { describeIo, IO } = require('./teltonika/ioElements');
-const { KINDS } = require('./failureLog');
+const { KINDS, normalizeAddress } = require('./failureLog');
+const { createTwoFactor } = require('./twoFactor');
+const { createLoginGuard, normUser } = require('./loginGuard');
 
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
@@ -61,10 +64,25 @@ function createApi({ db, auth, manager, config }) {
   const api = express.Router();
   api.use(express.json({ limit: '100kb' }));
 
+  // Double authentification obligatoire (src/twoFactor.js) et limite des essais (src/loginGuard.js)
+  const twoFactor = createTwoFactor(db);
+  const guard = createLoginGuard(db, { maxAttempts: config.loginMaxAttempts ?? 5, lockMinutes: config.loginLockMinutes ?? 15 });
+  const twoFactorEnabled = db.prepare('SELECT totp_enabled FROM users WHERE id = ?');
+
+  /**
+   * Une session ne s'obtient qu'après la 2FA ; une session ouverte avant sa mise en place (mise à jour
+   * du serveur) ou sur un compte dont la 2FA a été réinitialisée hors ligne est refusée : l'interface
+   * revient à l'écran de connexion, où la configuration est imposée.
+   */
+  const requireTwoFactor = (req, res, next) => {
+    if (twoFactorEnabled.get(req.user.id)?.totp_enabled === 1) return next();
+    res.status(403).json({ error: 'Double authentification à configurer : reconnectez-vous', twoFactorRequired: true });
+  };
+
   // Contrôles d'accès : tout est vérifié ici, l'interface ne fait que refléter ces droits.
-  const authed = auth.require();
-  const perm = (p) => auth.require(p);
-  const admin = auth.require('admin');
+  const authed = [auth.require(), requireTwoFactor];
+  const perm = (p) => [auth.require(p), requireTwoFactor];
+  const admin = [auth.require('admin'), requireTwoFactor];
 
   const wrap = (fn) => (req, res, next) => {
     try {
@@ -75,13 +93,112 @@ function createApi({ db, auth, manager, config }) {
     }
   };
 
-  /* -------------------- Authentification -------------------- */
+  /* -------------------- Authentification (mot de passe puis 2FA) -------------------- */
 
+  // Hash factice : un identifiant inconnu coûte le même calcul scrypt qu'un compte existant
+  const dummyHash = hashPassword(crypto.randomBytes(16).toString('hex'));
+  const userById = db.prepare('SELECT * FROM users WHERE id = ?');
+  const clientIp = (req) => normalizeAddress(req.ip || req.socket?.remoteAddress || '');
+
+  /** Réponse 429, identique que le compte existe ou non. */
+  const tooMany = (res, lock) => {
+    res.setHeader('Retry-After', String(lock.minutes * 60));
+    return new HttpError(429, `Trop de tentatives, réessayez dans ${lock.minutes} min`);
+  };
+
+  /** Journal (page Connexions) : jamais de mot de passe ni de code, seulement l'identifiant saisi et l'adresse. */
+  const logLogin = (req, kind, username, message) => manager.recordFailure({
+    transport: 'web', address: clientIp(req), kind, imei: normUser(username), message,
+  });
+
+  /** Blocage en cours pour ce compte ou cette adresse : tentative refusée (journalisée) avant toute vérification. */
+  function assertNotLocked(req, res, username) {
+    const lock = guard.check(username, clientIp(req));
+    if (!lock) return;
+    logLogin(req, 'login_locked', username, 'tentative refusée : connexion bloquée après trop d\'échecs');
+    throw tooMany(res, lock);
+  }
+
+  /** Échec de mot de passe ou de code : compté, journalisé ; retourne l'erreur 429 si le blocage commence. */
+  function loginFailed(req, res, username, message) {
+    logLogin(req, 'login_failed', username, message);
+    const r = guard.fail(username, clientIp(req));
+    if (r.newlyLocked.length) {
+      const what = r.newlyLocked.length === 2 ? 'compte et adresse bloqués' : `${r.newlyLocked[0]} bloqué${r.newlyLocked[0] === 'adresse' ? 'e' : ''}`;
+      logLogin(req, 'login_locked', username, `${what} ${guard.lockMinutes} min après ${guard.maxAttempts} échecs`);
+    }
+    return r.locked ? tooMany(res, r) : null;
+  }
+
+  /** Second facteur validé : compteurs remis à zéro, session créée (cookie). */
+  function finishLogin(req, res, challenge, user) {
+    twoFactor.dropChallenge(challenge);
+    guard.succeed(user.username, clientIp(req));
+    const session = auth.createSession(user);
+    auth.setCookie(res, session.token);
+    return session.user;
+  }
+
+  const expiredStep = () => new HttpError(401, 'Étape de connexion expirée : saisissez à nouveau votre mot de passe');
+
+  /**
+   * Étape 1 : mot de passe. Aucune session n'est créée : on renvoie un challenge pour l'étape 2,
+   * { step: 'totp' } si la 2FA est active, sinon { step: 'setup', secret, otpauthUrl } (configuration imposée).
+   */
   api.post('/auth/login', wrap((req, res) => {
-    const result = auth.login(req.body?.username, req.body?.password);
-    if (!result) throw new HttpError(401, 'Identifiant ou mot de passe incorrect');
-    auth.setCookie(res, result.token);
-    return { user: result.user };
+    const username = String(req.body?.username ?? '').trim().slice(0, 100);
+    const password = String(req.body?.password ?? '');
+    assertNotLocked(req, res, username);
+    const user = username ? db.prepare('SELECT * FROM users WHERE username = ?').get(username) : null;
+    const passwordOk = verifyPassword(password, user ? user.password_hash : dummyHash);
+    if (!user || !passwordOk) {
+      throw loginFailed(req, res, username, 'mot de passe incorrect ou identifiant inconnu')
+        || new HttpError(401, 'Identifiant ou mot de passe incorrect');
+    }
+    const base = { userId: user.id, username: user.username };
+    if (user.totp_enabled === 1) return { step: 'totp', challenge: twoFactor.createChallenge({ ...base, kind: 'totp' }) };
+    const { secret, otpauthUrl } = twoFactor.proposeSecret(user.username);
+    return { step: 'setup', challenge: twoFactor.createChallenge({ ...base, kind: 'setup', secret }), secret, otpauthUrl };
+  }));
+
+  /** Étape 2 (2FA active) : code TOTP ou code de secours. */
+  api.post('/auth/login/totp', wrap((req, res) => {
+    const token = req.body?.challenge;
+    const c = twoFactor.getChallenge(token, 'totp');
+    if (!c) throw expiredStep();
+    assertNotLocked(req, res, c.username);
+    const result = twoFactor.verifyCode(c.userId, req.body?.code);
+    if (!result) {
+      twoFactor.failChallenge(token);
+      throw loginFailed(req, res, c.username, 'code de vérification incorrect') || new HttpError(401, 'Code incorrect');
+    }
+    const user = userById.get(c.userId);
+    if (!user) throw expiredStep();
+    const out = { user: finishLogin(req, res, token, user) };
+    if (result.method === 'recovery') Object.assign(out, { recoveryCodeUsed: true, recoveryCodesLeft: result.recoveryCodesLeft });
+    return out;
+  }));
+
+  /** Étape 2 (première fois) : code de l'authentificateur fraîchement configuré -> 2FA activée + codes de secours. */
+  api.post('/auth/login/setup', wrap((req, res) => {
+    const token = req.body?.challenge;
+    const c = twoFactor.getChallenge(token, 'setup');
+    if (!c) throw expiredStep();
+    assertNotLocked(req, res, c.username);
+    const user = userById.get(c.userId);
+    if (!user) throw expiredStep();
+    if (user.totp_enabled === 1) {
+      twoFactor.dropChallenge(token);
+      throw new HttpError(409, 'La double authentification est déjà configurée pour ce compte : reconnectez-vous');
+    }
+    const step = twoFactor.verifySetupCode(c.secret, req.body?.code);
+    if (step === null) {
+      twoFactor.failChallenge(token);
+      throw loginFailed(req, res, c.username, 'code de configuration 2FA incorrect')
+        || new HttpError(401, 'Code incorrect : vérifiez que l\'heure du téléphone est à jour et saisissez le code affiché');
+    }
+    const recoveryCodes = twoFactor.enable(user.id, c.secret, step);
+    return { user: finishLogin(req, res, token, user), recoveryCodes };
   }));
 
   api.post('/auth/logout', wrap((req, res) => {
@@ -101,6 +218,50 @@ function createApi({ db, auth, manager, config }) {
     return { ok: true };
   }));
 
+  /* -------------------- Ma double authentification (Paramètres) -------------------- */
+
+  api.get('/auth/2fa', authed, wrap((req) => twoFactor.status(req.user.id)));
+
+  /** Code actuel exigé par les paramètres 2FA : mêmes compteurs d'échecs que la connexion. */
+  function checkCurrentCode(req, res, code, allowRecovery) {
+    assertNotLocked(req, res, req.user.username);
+    const r = twoFactor.verifyCode(req.user.id, code, { allowRecovery });
+    if (!r) throw loginFailed(req, res, req.user.username, 'code de vérification incorrect (paramètres 2FA)') || new HttpError(400, 'Code incorrect');
+    return r;
+  }
+
+  /** Nouveaux codes de secours (les anciens sont invalidés) ; exige un code TOTP actuel. */
+  api.post('/auth/2fa/recovery-codes', authed, wrap((req, res) => {
+    checkCurrentCode(req, res, req.body?.code, false);
+    return { recoveryCodes: twoFactor.regenerateRecoveryCodes(req.user.id) };
+  }));
+
+  /** Changer d'authentificateur, étape 1 : mot de passe + code actuel (ou code de secours) -> nouveau secret. */
+  api.post('/auth/2fa/reconfigure', authed, wrap((req, res) => {
+    const row = userById.get(req.user.id);
+    assertNotLocked(req, res, row.username);
+    if (!verifyPassword(String(req.body?.password ?? ''), row.password_hash)) {
+      throw loginFailed(req, res, row.username, 'mot de passe incorrect (paramètres 2FA)') || new HttpError(400, 'Mot de passe incorrect');
+    }
+    checkCurrentCode(req, res, req.body?.code, true);
+    const { secret, otpauthUrl } = twoFactor.proposeSecret(row.username);
+    return { challenge: twoFactor.createChallenge({ kind: 'reconfigure', userId: row.id, username: row.username, secret }), secret, otpauthUrl };
+  }));
+
+  /** Changer d'authentificateur, étape 2 : code du nouvel authentificateur -> secret remplacé + nouveaux codes de secours. */
+  api.post('/auth/2fa/reconfigure/confirm', authed, wrap((req) => {
+    const token = req.body?.challenge;
+    const c = twoFactor.getChallenge(token, 'reconfigure');
+    if (!c || c.userId !== req.user.id) throw new HttpError(400, 'Configuration expirée : recommencez');
+    const step = twoFactor.verifySetupCode(c.secret, req.body?.code);
+    if (step === null) {
+      twoFactor.failChallenge(token);
+      throw new HttpError(400, 'Code incorrect : vérifiez que l\'heure du téléphone est à jour et saisissez le code affiché');
+    }
+    twoFactor.dropChallenge(token);
+    return { recoveryCodes: twoFactor.enable(req.user.id, c.secret, step) };
+  }));
+
   /* -------------------- Informations serveur -------------------- */
 
   api.get('/server', authed, wrap(() => ({
@@ -109,6 +270,8 @@ function createApi({ db, auth, manager, config }) {
     udp: { enabled: config.udpEnabled, port: config.udpPort },
     offlineAfterSeconds: config.offlineAfterSeconds,
     retentionDays: config.retentionDays,
+    // Déconnexion automatique (0 = désactivé) : l'interface affiche l'avertissement d'inactivité
+    session: { idleTimeoutMinutes: config.idleTimeoutMinutes, pageCloseLogoutSeconds: config.pageCloseLogoutSeconds },
     codecs: [
       { id: '8', label: 'Codec 8', description: 'Standard, IO ID sur 1 octet (≤ 255).' },
       { id: '8E', label: 'Codec 8 Extended', description: 'IO ID sur 2 octets et IO de longueur variable. Recommandé pour le FMM920.' },
@@ -281,12 +444,27 @@ function createApi({ db, auth, manager, config }) {
     const kind = req.query.kind || undefined;
     const transport = req.query.transport || undefined;
     if (kind && !KINDS[kind]) throw new HttpError(400, 'Type inconnu');
-    if (transport && !['tcp', 'udp'].includes(transport)) throw new HttpError(400, 'Transport invalide');
+    if (transport && !['tcp', 'udp', 'web'].includes(transport)) throw new HttpError(400, 'Transport invalide');
+    const result = manager.failures.list({ hours, kind, transport, hiddenImeis: hiddenImeis(req) });
+    // Blocages de connexion : fin du blocage encore en cours (compte ou adresse), null s'il est terminé
+    for (const f of result.items) {
+      if (f.kind === 'login_locked') {
+        f.lockedUntil = Math.max(guard.userLockedUntil(f.username || '') || 0, guard.ipLockedUntil(f.address) || 0) || null;
+      }
+    }
     return {
       hours,
       kinds: Object.entries(KINDS).map(([id, k]) => ({ id, label: k.label, hint: k.hint })),
-      ...manager.failures.list({ hours, kind, transport, hiddenImeis: hiddenImeis(req) }),
+      ...result,
     };
+  }));
+
+  /** Débloque le compte et l'adresse d'une ligne « Connexion bloquée » (administrateurs). */
+  api.post('/connection-failures/:id/unlock', admin, wrap((req) => {
+    const f = manager.failures.get(Number(req.params.id));
+    if (!f || f.kind !== 'login_locked') throw new HttpError(404, 'Blocage introuvable');
+    guard.unlock({ username: f.username, ip: f.address });
+    return { ok: true };
   }));
 
   api.delete('/connection-failures/:id', perm('view_failures'), wrap((req) => {
@@ -315,6 +493,10 @@ function createApi({ db, auth, manager, config }) {
     deviceIds: userDeviceIds(u.id),
     createdAt: u.created_at,
     lastLogin: u.last_login,
+    // Double authentification : active, ou à configurer à la prochaine connexion (le secret n'est jamais renvoyé)
+    twoFactor: u.totp_enabled === 1,
+    recoveryCodesLeft: u.totp_enabled === 1 ? twoFactor.recoveryCodesLeft(u.id) : 0,
+    lockedUntil: guard.userLockedUntil(u.username), // connexion bloquée après trop d'échecs (null sinon)
   });
 
   const getUserOr404 = (id) => {
@@ -421,6 +603,7 @@ function createApi({ db, auth, manager, config }) {
         db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
       }
     });
+    if (password !== undefined && password !== '') twoFactor.dropUserChallenges(u.id); // étape 2 en cours : ancien mot de passe
     auth.changed(); // droits relus (et connexions fermées si les sessions ont été supprimées)
     return serializeUser(getUserOr404(u.id));
   }));
@@ -429,9 +612,25 @@ function createApi({ db, auth, manager, config }) {
     const u = getUserOr404(req.params.id);
     if (u.id === req.user.id) throw new HttpError(400, 'Impossible de supprimer votre propre compte');
     if (u.role === 'admin' && adminCount() <= 1) throw new HttpError(400, 'Il doit rester au moins un administrateur');
-    db.prepare('DELETE FROM users WHERE id = ?').run(u.id); // sessions et user_devices : ON DELETE CASCADE
+    db.prepare('DELETE FROM users WHERE id = ?').run(u.id); // sessions, user_devices, recovery_codes : ON DELETE CASCADE
+    twoFactor.dropUserChallenges(u.id);
     auth.changed();
     return { ok: true };
+  }));
+
+  /** Réinitialise la 2FA : le compte devra la reconfigurer à sa prochaine connexion ; ses sessions sont fermées. */
+  api.post('/users/:id/reset-2fa', admin, wrap((req) => {
+    const u = getUserOr404(req.params.id);
+    twoFactor.reset(u.id);
+    auth.changed(); // connexions temps réel de ce compte fermées
+    return serializeUser(getUserOr404(u.id));
+  }));
+
+  /** Lève le blocage de connexion d'un compte (et des adresses bloquées par ses échecs). */
+  api.post('/users/:id/unlock', admin, wrap((req) => {
+    const u = getUserOr404(req.params.id);
+    guard.unlock({ username: u.username });
+    return serializeUser(getUserOr404(u.id));
   }));
 
   /* -------------------- Erreurs -------------------- */

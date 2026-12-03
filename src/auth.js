@@ -72,7 +72,10 @@ function createAuth(db, config) {
     userByName: db.prepare('SELECT * FROM users WHERE username = ?'),
     userCount: db.prepare('SELECT COUNT(*) AS n FROM users'),
     insertAdmin: db.prepare("INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, 'admin', ?)"),
-    insertSession: db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)'),
+    // detached_at / last_activity_at = maintenant (déconnexion automatique, src/sessionTimeout.js) :
+    // calculés par SQLite pour que toute création de session, quel que soit l'appelant, les initialise
+    insertSession: db.prepare(`INSERT INTO sessions (token, user_id, expires_at, detached_at, last_activity_at)
+      VALUES (?, ?, ?, CAST(unixepoch('subsec') * 1000 AS INTEGER), CAST(unixepoch('subsec') * 1000 AS INTEGER))`),
     sessionUser: db.prepare(`SELECT u.*, s.expires_at FROM sessions s
       JOIN users u ON u.id = s.user_id WHERE s.token = ?`),
     deleteSession: db.prepare('DELETE FROM sessions WHERE token = ?'),
@@ -92,6 +95,14 @@ function createAuth(db, config) {
   function login(username, password) {
     const user = stmt.userByName.get(String(username || ''));
     if (!user || !verifyPassword(String(password || ''), user.password_hash)) return null;
+    return createSession(user);
+  }
+
+  /**
+   * Crée une session pour une ligne users déjà authentifiée (mot de passe et, via l'API,
+   * second facteur vérifiés par l'appelant). Retourne { token, user }.
+   */
+  function createSession(user) {
     const token = crypto.randomBytes(32).toString('base64url');
     stmt.insertSession.run(token, user.id, Date.now() + ttlMs);
     stmt.touchLogin.run(Date.now(), user.id);
@@ -145,6 +156,8 @@ function createAuth(db, config) {
   /**
    * Pose le cookie de session. En HTTPS direct : cookie Secure « __Host-tl_session » ; en HTTP :
    * « tl_session », avec Secure seulement si SECURE_COOKIES=true (reverse proxy HTTPS).
+   * Cookie de session du navigateur (sans Max-Age ni Expires) : il disparaît à la fermeture du
+   * navigateur ; SESSION_TTL_HOURS reste la durée maximale côté serveur.
    */
   function setCookie(res, token) {
     const tlsReq = isTls(res.req);
@@ -153,7 +166,6 @@ function createAuth(db, config) {
       'Path=/',
       'HttpOnly',
       'SameSite=Strict',
-      `Max-Age=${Math.floor(ttlMs / 1000)}`,
     ];
     if (tlsReq || config.secureCookies) parts.push('Secure');
     res.setHeader('Set-Cookie', parts.join('; '));
@@ -195,7 +207,7 @@ function createAuth(db, config) {
   setInterval(() => stmt.purgeSessions.run(Date.now()), 3600 * 1000).unref();
 
   return {
-    ensureAdmin, login, logout, userFromToken, userFromRequest, tokenFromRequest, deviceAccess, canAccess,
+    ensureAdmin, login, createSession, logout, userFromToken, userFromRequest, tokenFromRequest, deviceAccess, canAccess,
     setCookie, clearCookie, require, changed, onChange,
   };
 }

@@ -7,6 +7,7 @@ const dgram = require('node:dgram');
 const { once } = require('node:events');
 const codec = require('../src/teltonika/codec');
 const { start } = require('../src/index');
+const { createLoginHelper, fetchRequester } = require('./helpers/login');
 
 const cfg = {
   ...require('../src/config'),
@@ -54,10 +55,11 @@ test('chaîne complète : API, TCP, UDP, Codec 12, rejets', async (t) => {
   // Non authentifié
   assert.equal((await fetch(`${base}/devices`)).status, 401);
 
-  // Connexion admin
-  let res = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: 'motdepasse-test' }) });
-  assert.equal(res.status, 200);
-  const cookie = res.headers.get('set-cookie').split(';')[0];
+  // Connexion admin (mot de passe puis configuration de la 2FA)
+  const logins = createLoginHelper();
+  const adminLogin = await logins.login(fetchRequester(base), 'admin', 'motdepasse-test');
+  assert.equal(adminLogin.status, 200);
+  const { cookie } = adminLogin;
   const call = async (path, method = 'GET', body) => {
     const r = await fetch(base + path, { method, headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
     return { status: r.status, data: await r.json() };
@@ -73,8 +75,7 @@ test('chaîne complète : API, TCP, UDP, Codec 12, rejets', async (t) => {
 
   // Lecteur : utilisateur sans permission (lecture seule), accès à tous les trackers
   assert.equal((await call('/users', 'POST', { username: 'lecteur', password: 'lecteur123', role: 'user', permissions: { all_devices: true } })).status, 201);
-  const lr = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'lecteur', password: 'lecteur123' }) });
-  const viewerCookie = lr.headers.get('set-cookie').split(';')[0];
+  const viewerCookie = (await logins.login(fetchRequester(base), 'lecteur', 'lecteur123')).cookie;
   const vr = await fetch(`${base}/devices`, { method: 'POST', headers: { Cookie: viewerCookie, 'Content-Type': 'application/json' }, body: '{}' });
   assert.equal(vr.status, 403);
 

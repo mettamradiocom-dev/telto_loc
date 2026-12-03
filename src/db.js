@@ -142,6 +142,29 @@ function migrate(db) {
     `);
   }
   migrateUserRoles(db);
+  migrateSessionActivity(db);
+  migrateTwoFactor(db);
+}
+
+/**
+ * Déconnexion automatique : colonnes de suivi des sessions.
+ *   detached_at      : instant où la dernière page ouverte (WebSocket /ws) s'est fermée ; NULL = au moins
+ *                      une page connectée. Renseigné à la création (la page a le délai pour se connecter).
+ *   last_activity_at : dernière action de l'utilisateur signalée par une page (clic, touche, molette…).
+ * Valeurs initialisées par l'insertion de session (src/auth.js) ; les sessions existantes reçoivent
+ * l'instant de la migration.
+ */
+function migrateSessionActivity(db) {
+  const columns = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
+  const now = Date.now();
+  if (!columns.includes('detached_at')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN detached_at INTEGER');
+    db.prepare('UPDATE sessions SET detached_at = ?').run(now);
+  }
+  if (!columns.includes('last_activity_at')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
+    db.prepare('UPDATE sessions SET last_activity_at = ?').run(now);
+  }
 }
 
 /**
@@ -182,6 +205,42 @@ function migrateUserRoles(db) {
   } finally {
     if (fkOn) db.exec('PRAGMA foreign_keys = ON');
   }
+}
+
+/**
+ * Double authentification (TOTP) et limite des essais de connexion (src/twoFactor.js, src/loginGuard.js).
+ *   users.totp_secret    : secret base32 de l'authentificateur (NULL tant que la 2FA n'est pas configurée)
+ *   users.totp_enabled   : 1 = 2FA active ; 0 = à configurer à la prochaine connexion (comptes existants inclus)
+ *   users.totp_last_step : dernier pas de temps (30 s) accepté, pour refuser la réutilisation d'un code
+ *   recovery_codes       : codes de secours hachés, à usage unique (used_at renseigné une fois utilisé)
+ *   login_attempts       : échecs de connexion par clé « user:<identifiant> » ou « ip:<adresse> »
+ * Colonnes ajoutées par ALTER TABLE (pas de reconstruction de users) ; sans effet si déjà présentes.
+ */
+function migrateTwoFactor(db) {
+  const columns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  if (!columns.includes('totp_secret')) db.exec('ALTER TABLE users ADD COLUMN totp_secret TEXT');
+  if (!columns.includes('totp_enabled')) {
+    db.exec('ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1))');
+  }
+  if (!columns.includes('totp_last_step')) db.exec('ALTER TABLE users ADD COLUMN totp_last_step INTEGER');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS recovery_codes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      used_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_recovery_codes_user ON recovery_codes(user_id);
+
+    CREATE TABLE IF NOT EXISTS login_attempts (
+      key TEXT PRIMARY KEY,
+      failures INTEGER NOT NULL DEFAULT 0,
+      last_failure INTEGER NOT NULL,
+      locked_until INTEGER,
+      username TEXT
+    );
+  `);
 }
 
 /** Exécute fn dans une transaction. */

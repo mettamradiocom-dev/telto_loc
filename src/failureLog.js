@@ -17,7 +17,13 @@ const KINDS = {
   crc: { label: 'CRC invalide', hint: 'Trame corrompue pendant le transfert ; le boîtier la renverra.' },
   decode_error: { label: 'Erreur de décodage', hint: 'Trame Teltonika illisible (codec non pris en charge ou données tronquées).' },
   udp_invalid: { label: 'Datagramme UDP invalide', hint: 'Datagramme reçu qui n\'est pas au format Teltonika UDP.' },
+  // Interface web (transport « web ») : la colonne imei contient alors l'identifiant saisi
+  login_failed: { label: 'Échec de connexion web', hint: 'Mot de passe ou code de vérification incorrect sur la page de connexion.' },
+  login_locked: { label: 'Connexion bloquée', hint: 'Trop d\'échecs de connexion : compte et adresse bloqués temporairement. Un administrateur peut débloquer.' },
 };
+
+/** Types propres à l'interface web (identifiant de compte au lieu d'un IMEI). */
+const WEB_KINDS = ['login_failed', 'login_locked'];
 
 const normalizeAddress = (a) => String(a || '').replace(/^::ffff:/, '');
 
@@ -64,7 +70,7 @@ class FailureLog {
   list({ hours = 24, kind, transport, limit = 500, hiddenImeis = null } = {}) {
     const where = [];
     const args = [];
-    if (hiddenImeis && hiddenImeis.length) { where.push('imei NOT IN (SELECT value FROM json_each(?))'); args.push(JSON.stringify(hiddenImeis)); }
+    if (hiddenImeis && hiddenImeis.length) { where.push("(transport = 'web' OR imei NOT IN (SELECT value FROM json_each(?)))"); args.push(JSON.stringify(hiddenImeis)); }
     if (hours > 0) { where.push('last_seen >= ?'); args.push(Date.now() - hours * 3600 * 1000); }
     if (kind) { where.push('kind = ?'); args.push(kind); }
     if (transport) { where.push('transport = ?'); args.push(transport); }
@@ -95,7 +101,7 @@ class FailureLog {
     const where = [];
     const args = [];
     if (kind) { where.push('kind = ?'); args.push(kind); }
-    if (hiddenImeis && hiddenImeis.length) { where.push('imei NOT IN (SELECT value FROM json_each(?))'); args.push(JSON.stringify(hiddenImeis)); }
+    if (hiddenImeis && hiddenImeis.length) { where.push("(transport = 'web' OR imei NOT IN (SELECT value FROM json_each(?)))"); args.push(JSON.stringify(hiddenImeis)); }
     const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
     return Number(this.db.prepare(`DELETE FROM connection_failures ${clause}`).run(...args).changes);
   }
@@ -115,6 +121,7 @@ class FailureLog {
 
 function serialize(r) {
   if (!r) return null;
+  const web = r.transport === 'web';
   return {
     id: r.id,
     transport: r.transport,
@@ -123,7 +130,8 @@ function serialize(r) {
     kind: r.kind,
     label: KINDS[r.kind]?.label || r.kind,
     hint: KINDS[r.kind]?.hint || null,
-    imei: r.imei || null,
+    imei: web ? null : r.imei || null,
+    username: web ? r.imei || null : null,
     message: r.message,
     sample: r.sample,
     firstSeen: r.first_seen,
@@ -156,4 +164,4 @@ function toHex(buf, max) {
   return buf.length > max ? `${hex} …` : hex;
 }
 
-module.exports = { FailureLog, KINDS, classifyTcpGarbage, toHex, normalizeAddress };
+module.exports = { FailureLog, KINDS, WEB_KINDS, classifyTcpGarbage, toHex, normalizeAddress };

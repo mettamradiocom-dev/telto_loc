@@ -16,6 +16,7 @@ const WebSocket = require('ws');
 const { start } = require('../src/index');
 const { openDatabase } = require('../src/db');
 const { createAuth, hashPassword } = require('../src/auth');
+const { createLoginHelper, fetchRequester } = require('./helpers/login');
 
 const cfg = {
   ...require('../src/config'),
@@ -47,10 +48,11 @@ async function startServer(t) {
   const port = app.server.address().port;
   const base = `http://127.0.0.1:${port}/api`;
 
+  const logins = createLoginHelper();
   async function login(username, password) {
-    const r = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) });
+    const r = await logins.login(fetchRequester(base), username, password);
     assert.equal(r.status, 200, `connexion de ${username}`);
-    const cookie = r.headers.get('set-cookie').split(';')[0];
+    const { cookie } = r;
     const call = async (p, method = 'GET', body) => {
       const res = await fetch(base + p, { method, headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
       const text = await res.text();

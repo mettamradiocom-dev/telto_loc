@@ -32,6 +32,57 @@
       <p id="login-error" class="error"></p>
       <button type="submit" class="btn primary">Se connecter</button>
     </form>
+
+    <!-- Étape 2 : code de l'application d'authentification (ou code de secours) -->
+    <form id="totp-form" class="login-card hidden" autocomplete="off">
+      <h2 class="login-step-title">Code de vérification</h2>
+      <p class="muted small" id="totp-help">Ouvrez votre application d'authentification (Google Authenticator,
+        Microsoft Authenticator…) et saisissez le code à 6 chiffres affiché pour <b>MAirTrack</b>.</p>
+      <label><span id="totp-label">Code à 6 chiffres</span>
+        <input name="code" id="totp-code" class="code-input" autocomplete="one-time-code" inputmode="numeric"
+          pattern="[0-9 ]{6,7}" maxlength="7" placeholder="123456" required></label>
+      <p id="totp-error" class="error"></p>
+      <button type="submit" class="btn primary">Vérifier</button>
+      <div class="row login-links">
+        <button type="button" class="link-btn" id="totp-recovery-toggle">Utiliser un code de secours</button>
+        <button type="button" class="link-btn" data-login-back>Retour</button>
+      </div>
+    </form>
+
+    <!-- Première connexion (ou 2FA réinitialisée) : configuration obligatoire -->
+    <form id="setup-form" class="login-card login-wide hidden" autocomplete="off">
+      <h2 class="login-step-title">Activer la double authentification</h2>
+      <p class="muted small">Pour protéger votre compte, un code temporaire vous sera demandé à chaque connexion,
+        en plus du mot de passe. Cette étape est obligatoire.</p>
+      <ol class="setup-steps">
+        <li>Installez une application d'authentification sur votre téléphone&nbsp;:
+          <b>Google Authenticator</b>, <b>Microsoft Authenticator</b>, FreeOTP, Aegis…</li>
+        <li>Dans l'application, ajoutez un compte en scannant ce QR code&nbsp;:
+          <div class="qr-frame" id="setup-qr"></div>
+          <div class="setup-key-box">
+            <span class="muted small" id="setup-key-intro" data-setup-intro>Impossible de scanner&nbsp;? Saisissez cette clé (type «&nbsp;basé sur l'heure&nbsp;»)&nbsp;:</span>
+            <div class="row">
+              <code id="setup-key" class="setup-key" data-setup-key></code>
+              <button type="button" class="btn small" id="setup-key-copy" data-setup-copy>Copier</button>
+            </div>
+          </div>
+        </li>
+        <li>Saisissez le code à 6&nbsp;chiffres affiché par l'application&nbsp;:
+          <input name="code" id="setup-code" class="code-input" autocomplete="one-time-code" inputmode="numeric"
+            pattern="[0-9 ]{6,7}" maxlength="7" placeholder="123456" required aria-label="Code de confirmation"></li>
+      </ol>
+      <p id="setup-error" class="error"></p>
+      <button type="submit" class="btn primary">Activer et continuer</button>
+      <div class="row login-links"><button type="button" class="link-btn" data-login-back>Annuler</button></div>
+    </form>
+
+    <!-- Codes de secours, affichés une seule fois -->
+    <div id="recovery-screen" class="login-card login-wide hidden">
+      <h2 class="login-step-title">Vos codes de secours</h2>
+      <div id="recovery-panel"></div>
+      <label class="inline confirm-kept"><input type="checkbox" id="recovery-kept"> J'ai conservé mes codes de secours</label>
+      <button type="button" class="btn primary" id="recovery-continue" disabled>Accéder à MAirTrack</button>
+    </div>
   </div>
 
   <!-- Application -->
@@ -162,8 +213,8 @@
       <div class="page-head">
         <div>
           <h1>Connexions échouées</h1>
-          <p class="muted small" style="margin:4px 0 0">Tout ce qui arrive sur les ports Teltonika sans aboutir. Les tentatives
-            identiques (même adresse, même cause) sont regroupées. Mise à jour en direct.</p>
+          <p class="muted small" style="margin:4px 0 0">Tout ce qui arrive sur les ports Teltonika sans aboutir, et les échecs de
+            connexion à l'interface web. Les tentatives identiques (même adresse, même cause) sont regroupées. Mise à jour en direct.</p>
         </div>
         <div class="row">
           <select id="failures-hours" aria-label="Période">
@@ -173,9 +224,10 @@
             <option value="0">Tout</option>
           </select>
           <select id="failures-transport" aria-label="Transport">
-            <option value="">TCP et UDP</option>
+            <option value="">Toutes les origines</option>
             <option value="tcp">TCP</option>
             <option value="udp">UDP</option>
+            <option value="web">Interface web</option>
           </select>
           <button id="failures-clear" class="btn danger">Tout effacer</button>
         </div>
@@ -183,7 +235,7 @@
       <div id="failures-summary" class="summary-grid"></div>
       <div class="card">
         <table class="table failures-table">
-          <thead><tr><th>Dernière tentative</th><th>Type</th><th>Origine</th><th>IMEI</th><th>Détail</th><th>Tentatives</th><th></th></tr></thead>
+          <thead><tr><th>Dernière tentative</th><th>Type</th><th>Origine</th><th>IMEI / compte</th><th>Détail</th><th>Tentatives</th><th></th></tr></thead>
           <tbody id="failures-table"></tbody>
         </table>
       </div>
@@ -197,7 +249,7 @@
       </div>
       <div class="card">
         <table class="table">
-          <thead><tr><th>Identifiant</th><th>Rôle</th><th>Permissions</th><th>Accès</th><th>Créé le</th><th>Dernière connexion</th><th></th></tr></thead>
+          <thead><tr><th>Identifiant</th><th>Rôle</th><th>Permissions</th><th>Accès</th><th>Sécurité</th><th>Créé le</th><th>Dernière connexion</th><th></th></tr></thead>
           <tbody id="users-table"></tbody>
         </table>
       </div>
@@ -213,6 +265,10 @@
         </ul>
         <p><strong>Accès</strong> — « Tous les trackers » (y compris ceux ajoutés plus tard) ou une liste choisie par un
           administrateur. Les changements s'appliquent immédiatement, sans reconnexion.</p>
+        <p><strong>Double authentification</strong> — obligatoire pour tous les comptes : un nouveau compte la configure à sa
+          première connexion. « Réinitialiser la 2FA » (téléphone perdu, sans code de secours) ferme ses sessions et lui fait
+          reconfigurer son application à la prochaine connexion. Après trop d'échecs de connexion, le compte est bloqué
+          temporairement : « Débloquer » lève le blocage.</p>
       </div>
     </section>
 
@@ -232,6 +288,16 @@
             <p class="error" id="password-error"></p>
             <button class="btn primary">Modifier</button>
           </form>
+        </div>
+        <div class="card" id="twofa-card">
+          <h2>Double authentification</h2>
+          <div id="twofa-status" class="kv"></div>
+          <p class="muted small">Un code de votre application d'authentification est demandé à chaque connexion. En cas de perte
+            du téléphone, un code de secours le remplace (chacun ne sert qu'une fois).</p>
+          <div class="row">
+            <button type="button" id="twofa-regen" class="btn">Nouveaux codes de secours</button>
+            <button type="button" id="twofa-reconfigure" class="btn">Changer de téléphone / d'application</button>
+          </div>
         </div>
       </div>
       <div class="card">
@@ -257,6 +323,7 @@
   <div id="toasts" class="toasts"></div>
 
   <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="js/qr.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>
