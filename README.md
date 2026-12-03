@@ -10,6 +10,7 @@ Serveur de géolocalisation pour trackers **Teltonika FMM920** (et autres FMx co
 - Affichage des **éléments IO** : contact, mouvement, tensions, signal GSM, odomètre…
 - **Commandes** à distance (`getgps`, `getinfo`, `setdigout`, `cpureset`…) avec suivi des réponses
 - **Multi-utilisateurs** : un administrateur, et des utilisateurs à permissions cochables avec accès par tracker
+- Interface web en **HTTP et HTTPS** (certificat auto-signé généré automatiquement, ou certificat Let's Encrypt)
 - Base **SQLite** intégrée (aucun serveur de base de données à installer)
 
 ## Installation
@@ -25,7 +26,7 @@ npm start
 ```
 
 **Sous Windows**, le plus simple : double-cliquer sur **`demarrer.cmd`**. Le script vérifie Node.js,
-installe les dépendances si besoin, lance le serveur et ouvre le navigateur. Équivalent en ligne de
+installe les dépendances si besoin, lance le serveur et ouvre le navigateur (sur l'adresse HTTPS). Équivalent en ligne de
 commande (options `-Install` pour réinstaller les dépendances, `-NoBrowser` pour ne pas ouvrir le navigateur) :
 
 ```bash
@@ -35,17 +36,23 @@ powershell -ExecutionPolicy Bypass -File scripts\start.ps1
 Les réglages se font dans un fichier `.env` à la racine (copier `.env.example`), lu automatiquement.
 
 Au premier démarrage, un compte `admin` est créé et son mot de passe est affiché dans la console
-(ou fixé via `ADMIN_PASSWORD`). Interface : `http://<serveur>:8080`.
+(ou fixé via `ADMIN_PASSWORD`). Interface : `http://<serveur>:8080` et `https://<serveur>:8443`
+(voir la section [HTTPS](#https)).
 
 Ports par défaut :
 
 | Usage | Port |
 |---|---|
-| Interface web / API | 8080/tcp |
+| Interface web / API, HTTP | 8080/tcp |
+| Interface web / API, HTTPS | 8443/tcp |
 | Réception Teltonika TCP | 5027/tcp |
 | Réception Teltonika UDP | 5027/udp |
 
 Les ports 5027 TCP et UDP doivent être ouverts sur le pare-feu / redirigés depuis la box vers le serveur.
+Le port 8443 TCP doit l'être aussi pour accéder à l'interface en HTTPS (le port 8080 l'est pour le HTTP).
+
+Sous Windows, double-cliquer sur **`ouvrir-ports.cmd`** ouvre dans le pare-feu tous les ports du `.env` (8080, 8443 HTTPS, 5027 TCP et UDP) :
+le fichier demande les droits administrateur (fenêtre UAC) et se relance élevé si besoin.
 
 ### Mot de passe perdu
 
@@ -86,8 +93,10 @@ powershell -ExecutionPolicy Bypass -File scripts\check-ports.ps1
 powershell -ExecutionPolicy Bypass -File scripts\open-ports.ps1
 ```
 
-Les ports sont lus dans `.env`. Derrière une box ou chez un hébergeur cloud, il faut en plus
-rediriger / autoriser ces ports dans leur interface.
+Ou, plus simple, double-cliquer sur **`ouvrir-ports.cmd`** (voir ci-dessus, il ouvre les mêmes ports et demande les droits administrateur).
+
+Les ports sont lus dans `.env` (y compris le port HTTPS 8443, si HTTPS est activé). Derrière une box ou chez un
+hébergeur cloud, il faut en plus rediriger / autoriser ces ports dans leur interface.
 
 ### Docker
 
@@ -96,7 +105,7 @@ docker build -t mairtrack .
 ```
 
 ```bash
-docker run -d --name mairtrack -p 8080:8080 -p 5027:5027/tcp -p 5027:5027/udp -v telto_data:/data -e PUBLIC_HOST=gps.mondomaine.fr mairtrack
+docker run -d --name mairtrack -p 8080:8080 -p 8443:8443 -p 5027:5027/tcp -p 5027:5027/udp -v telto_data:/data -e PUBLIC_HOST=gps.mondomaine.fr mairtrack
 ```
 
 ### Configuration
@@ -105,8 +114,65 @@ Toutes les options sont des variables d'environnement, listées dans [`.env.exam
 Copier ce fichier en `.env` à la racine : il est chargé au démarrage (les variables déjà définies restent prioritaires)
 (ports, adresse publique, durée de conservation de l'historique, délais…).
 
-En production, placer l'interface web derrière un reverse proxy HTTPS (Nginx, Caddy, Traefik) et
-définir `SECURE_COOKIES=true`. Le proxy doit transmettre les WebSocket (`/ws`).
+En production, soit utiliser le HTTPS intégré (section ci-dessous), soit placer l'interface web derrière un
+reverse proxy HTTPS (Nginx, Caddy, Traefik) et définir `SECURE_COOKIES=true`. Le proxy doit transmettre les
+WebSocket (`/ws`).
+
+## HTTPS
+
+L'interface est servie en **HTTP** (`HTTP_PORT`, 8080 par défaut) **et en HTTPS** (`HTTPS_PORT`, 8443 par défaut)
+en parallèle, sans redirection : HTTP reste donc accessible. Les trackers Teltonika ne sont pas concernés
+(TCP/UDP 5027 inchangés).
+
+Variables (dans `.env`) :
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `HTTPS_ENABLED` | `true` | Active le HTTPS |
+| `HTTPS_HOST` | valeur de `HTTP_HOST` | Adresse d'écoute du HTTPS |
+| `HTTPS_PORT` | `8443` | Port du HTTPS |
+| `HTTPS_CERT` | vide | Chemin du certificat PEM (chaîne complète) |
+| `HTTPS_KEY` | vide | Chemin de la clé privée PEM |
+
+Un chemin relatif est résolu depuis la racine du projet.
+
+### Certificat auto-signé (par défaut)
+
+Si `HTTPS_CERT` et `HTTPS_KEY` sont vides, un certificat auto-signé est généré au premier démarrage dans
+`certs/` à côté de la base (`data/certs/` par défaut) : fichiers `selfsigned-cert.pem` et `selfsigned-key.pem`, clé ECDSA P-256. Il couvre `localhost`, `127.0.0.1`, le nom de la machine et `PUBLIC_HOST`, et est valable environ
+825 jours. Il est regénéré s'il est expiré ou si `PUBLIC_HOST` change. Pour forcer la regénération, supprimer
+le dossier `certs/` (`data/certs/` par défaut) puis redémarrer.
+
+- Le navigateur affiche un avertissement de sécurité : c'est normal, accepter l'exception.
+- L'empreinte SHA-256 du certificat est affichée dans la console au démarrage ; la comparer à celle que
+  propose le navigateur pour vérifier qu'il s'agit bien du serveur.
+
+### Certificat Let's Encrypt
+
+Avec un nom de domaine pointant vers le serveur, dans `.env` :
+
+```
+HTTPS_CERT=/etc/letsencrypt/live/gps.mondomaine.fr/fullchain.pem
+HTTPS_KEY=/etc/letsencrypt/live/gps.mondomaine.fr/privkey.pem
+```
+
+L'utilisateur qui lance le serveur doit avoir le droit de lire ces deux fichiers (sous `/etc/letsencrypt`, en
+général root uniquement : voir les droits du dossier `live/` et `archive/`). Les fichiers sont relus
+automatiquement lors d'un renouvellement, sans redémarrer le serveur.
+
+### Dépannage
+
+- **Certificat fourni invalide** (fichier introuvable, illisible ou mauvais format) : le HTTPS est désactivé
+  avec un message d'erreur dans la console ; HTTP et les trackers continuent de fonctionner.
+- **Cookie de session** : en HTTPS, le cookie s'appelle `__Host-tl_session` (Secure, HttpOnly) ; en HTTP, il s'appelle
+  `tl_session`. Les deux coexistent : on peut se connecter en HTTPS et en HTTP, et passer de l'un à l'autre sans
+  se reconnecter. Avec `SECURE_COOKIES=true` (reverse proxy), `tl_session` est aussi marqué `Secure`.
+- **Temps réel** : sur la page HTTPS, le WebSocket passe en `wss://` automatiquement.
+- **Pas de HSTS** : le navigateur ne mémorise pas l'obligation d'HTTPS, HTTP reste actif.
+- **Port 8443 injoignable** : vérifier le pare-feu, la redirection de port sur la box ou l'hyperviseur
+  (Proxmox, pare-feu du conteneur), puis `scripts/check-ports.sh` (ou `check-ports.ps1`), qui vérifie aussi ce port.
+- **Reverse proxy** : si HTTPS est déjà terminé par un proxy, laisser `HTTPS_ENABLED=false` (ou ne pas exposer
+  le port 8443) et garder `SECURE_COOKIES=true`.
 
 ## Mise en service d'un FMM920
 
@@ -232,9 +298,10 @@ Options : `--host`, `--port`, `--transport tcp|udp`, `--codec 8|8E|16`, `--imei`
 npm test
 ```
 
-Les 14 tests sont dans `test/codec.test.js` (décodage des trames d'exemple de la documentation officielle
+Les tests sont dans `test/codec.test.js` (décodage des trames d'exemple de la documentation officielle
 Teltonika : Codec 8, 8E, 16, 12, UDP), `test/integration.test.js` (chaîne complète : API, réception TCP/UDP,
-commandes, refus de protocole) et `test/permissions.test.js` (rôles, permissions et accès par tracker).
+commandes, refus de protocole) `test/permissions.test.js` (rôles, permissions et accès par tracker) et `test/https.test.js` (HTTPS : génération
+et chargement des certificats, HTTP et HTTPS en parallèle). Au total, 19 tests.
 
 ## API REST (résumé)
 
@@ -274,7 +341,8 @@ src/
     ioElements.js       dictionnaire des IO FMM920
     tcpServer.js        récepteur TCP
     udpServer.js        récepteur UDP
+  tls/                  certificats HTTPS (chargement, génération auto-signée)
 public/                 interface web (HTML/CSS/JS, Leaflet)
 scripts/simulator.js    simulateur de boîtier
-test/                   tests
+test/                   tests (dont https.test.js)
 ```

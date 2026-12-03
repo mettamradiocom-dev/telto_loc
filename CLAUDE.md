@@ -40,23 +40,26 @@ Répondre à l'utilisateur en français.
 MAirTrack : serveur Node.js (>= 22.13) qui reçoit les données des trackers Teltonika FMM920 en TCP et UDP
 (Codec 8, 8E, 16 et commandes Codec 12). Il fournit une interface web : carte temps réel (WebSocket),
 historique, matériels, page Connexions (échecs de connexion), administrateur et utilisateurs à permissions cochables (edit_devices, send_commands, manage_devices, view_failures, all_devices) avec accès par tracker.
+Interface servie en HTTP (8080) et HTTPS (8443, en parallèle, sans redirection ; certificat auto-signé généré ou Let's Encrypt via `HTTPS_CERT`/`HTTPS_KEY`).
 Stack : Express, ws, base `node:sqlite` intégrée, Leaflet servi localement. Détails : voir `README.md`.
 
 ## Commandes
 
 - Installation : `npm install` ; configuration : copier `.env.example` en `.env`.
 - Lancement : `npm start` ; sous Windows `demarrer.cmd` (appelle `scripts/start.ps1`, options `-Install`, `-NoBrowser`).
-- Tests : `npm test` (14 tests : `test/codec.test.js`, `test/integration.test.js` et `test/permissions.test.js`).
+- Tests : `npm test` (19 tests : `test/codec.test.js`, `test/integration.test.js`, `test/permissions.test.js` et `test/https.test.js`).
 - Simulateur de boîtier : `npm run simulate -- --imei 356307042441013 --transport tcp --codec 8E --interval 5`
   (options : `--host --port --transport tcp|udp --codec 8|8E|16 --imei --interval --records --lat --lng --count`).
 - Mot de passe perdu : `npm run reset-password` (ou `-- admin MonMdp`, `-- --list`) ; sous Windows
   `reinitialiser-mot-de-passe.cmd`.
 - Ports : `scripts/check-ports.sh` / `check-ports.ps1` (vérification) ; `sudo scripts/open-ports.sh`
-  (option `--dry-run`) / `open-ports.ps1` (ouverture pare-feu). Ports lus dans `.env`.
+  (option `--dry-run`) / `open-ports.ps1` (ouverture pare-feu). Sous Windows, double-clic sur `ouvrir-ports.cmd`
+  (demande les droits administrateur, ouvre tous les ports du `.env` dont 8443). Ports lus dans `.env`.
 
 ## Architecture
 
-- `src/index.js` : démarrage HTTP + WebSocket (`/ws`) + récepteurs TCP/UDP.
+- `src/index.js` : démarrage HTTP + HTTPS + WebSocket (`/ws`) + récepteurs TCP/UDP.
+- `src/tls/` : certificats HTTPS (chargement PEM, génération auto-signée dans `certs/` à côté de la base, soit `data/certs/` par défaut).
 - `src/config.js` : charge `.env` et expose la configuration.
 - `src/db.js` : ouverture SQLite et schéma (migrations).
 - `src/api.js` : API REST (routes, contrôle des rôles).
